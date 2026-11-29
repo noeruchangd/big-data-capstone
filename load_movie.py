@@ -1,5 +1,7 @@
 import os
+import time
 from datetime import datetime
+import json
 
 import requests
 import mysql.connector
@@ -54,11 +56,50 @@ if missing_variables:
 
 url = "https://api.themoviedb.org/3/movie/popular"
 
-params = {
-    "api_key": TMDB_API_KEY,
-    "language": "en-US",
-    "page": 1
-}
+# TODO: json is not a proper storage for big data
+def load_movie_from_tmdb(n_pages=1):
+    params = {
+        "api_key": TMDB_API_KEY,
+        "language": "en-US",
+        "page": 1
+    }
+
+    with open("movies.json", "w") as f: 
+        f.write("")
+
+    data = []
+
+    for num_page in range(1, n_pages + 1):
+        print("Page", num_page)
+        params["page"] = num_page
+
+        try:
+            response = requests.get(url, params=params, timeout=30)
+            print("TMDB Status Code:", response.status_code)
+        except requests.exceptions.RequestException as e:
+            print("TMDB connection failed.")
+            raise RuntimeError("TMDB API connection failed.") from e
+
+        if response.status_code != 200:
+
+            print("TMDB API request failed.")
+            print("HTTP Status:", response.status_code)
+
+            raise RuntimeError(
+                f"TMDB API request failed with status "
+                f"{response.status_code}"
+            )
+
+        data.append(response.json())
+
+        time.sleep(1)
+
+    with open("movies.json", "a") as f:
+        f.write(json.dumps(data, indent=2) + "\n")
+
+    return data
+
+# load_movie_from_tmdb(20)
 
 print("=" * 60)
 print("MOVIE DATA PIPELINE")
@@ -66,51 +107,19 @@ print("=" * 60)
 
 print("Calling TMDB...")
 
-try:
-
-    response = requests.get(
-        url,
-        params=params,
-        timeout=30
-    )
-
-    print("TMDB Status Code:", response.status_code)
-
-except requests.exceptions.RequestException as e:
-
-    # Do NOT print e because it may contain the API key
-    print("TMDB connection failed.")
-
-    raise RuntimeError(
-        "TMDB API connection failed."
-    ) from e
-
-
-# ============================================================
-# 4. CHECK TMDB RESPONSE
-# ============================================================
-
-if response.status_code != 200:
-
-    print("TMDB API request failed.")
-    print("HTTP Status:", response.status_code)
-
-    raise RuntimeError(
-        f"TMDB API request failed with status "
-        f"{response.status_code}"
-    )
-
 
 # ============================================================
 # 5. EXTRACT MOVIE DATA
 # ============================================================
 
-data = response.json()
+with open("movies.json", "r") as f:
+    data = json.load(f)
 
-movies = data["results"]
+movies = []
+for page in data:
+    movies += page["results"]
 
 print("Movies extracted:", len(movies))
-
 
 # ============================================================
 # 6. CONNECT TO MYSQL
@@ -154,14 +163,13 @@ INSERT INTO movies (
     rating,
     popularity,
     language,
-    adult,
     overview,
     rating_category,
     popularity_category,
     movie_age
 )
 VALUES (
-    %s, %s, %s, %s, %s, %s, %s, %s,
+    %s, %s, %s, %s, %s, %s, %s,
     %s, %s, %s
 )
 
@@ -172,12 +180,10 @@ ON DUPLICATE KEY UPDATE
     rating = VALUES(rating),
     popularity = VALUES(popularity),
     language = VALUES(language),
-    adult = VALUES(adult),
     overview = VALUES(overview),
     rating_category = VALUES(rating_category),
     popularity_category = VALUES(popularity_category),
-    movie_age = VALUES(movie_age),
-    loaded_at = CURRENT_TIMESTAMP
+    movie_age = VALUES(movie_age)
 """
 
 
@@ -204,7 +210,7 @@ try:
 
         language = movie.get("original_language")
 
-        adult = movie.get("adult")
+        # adult = movie.get("adult")
 
         overview = movie.get("overview")
 
@@ -295,7 +301,7 @@ try:
             rating,
             popularity,
             language,
-            adult,
+            # adult,
             overview,
             rating_category,
             popularity_category,

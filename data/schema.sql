@@ -1,3 +1,4 @@
+DROP TABLE IF EXISTS movies;
 CREATE TABLE movies (
     movie_id VARCHAR(50) PRIMARY KEY,
     title VARCHAR(255) NOT NULL,
@@ -19,6 +20,7 @@ CREATE TABLE movies (
         CHECK (movie_age IS NULL OR movie_age >= 0)
 );
 
+DROP TABLE IF EXISTS booking_analytics;
 CREATE TABLE booking_analytics (
     booking_id VARCHAR(50) PRIMARY KEY,
     movie_id VARCHAR(50) NOT NULL,

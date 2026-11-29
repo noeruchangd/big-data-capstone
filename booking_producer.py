@@ -7,14 +7,13 @@ from datetime import datetime
 
 from kafka import KafkaProducer
 
-
 # ============================================================
 # KAFKA CONFIGURATION
 # ============================================================
 
 KAFKA_BOOTSTRAP_SERVERS = os.getenv(
     "KAFKA_BOOTSTRAP_SERVERS",
-    "localhost:9092"
+    "127.0.0.1:9092"
 )
 
 BOOKING_TOPIC = os.getenv(
@@ -111,11 +110,11 @@ movies = [
 
 cities = [
 
-    "Chennai",
-    "Bangalore",
-    "Hyderabad",
-    "Mumbai",
-    "Delhi"
+    "Danang",
+    "Hanoi",
+    "Haiphong",
+    "Hue",
+    "HCMC"
 
 ]
 
@@ -367,7 +366,6 @@ try:
 
         }
 
-
         # ----------------------------------------------------
         # SEND EVENT TO KAFKA
         # ----------------------------------------------------
@@ -392,15 +390,18 @@ try:
         # DISPLAY EVENT
         # ----------------------------------------------------
 
-        print(
-            f"{event['booking_id']} | "
-            f"{event['movie_name']} | "
-            f"{event['city']} | "
-            f"{event['tickets']} tickets | "
-            f"₹{event['total_amount']} | "
-            f"{event['booking_status']} | "
+        log = f"{event['booking_id']} | " \
+            f"{event['movie_name']} | " \
+            f"{event['city']} | " \
+            f"{event['tickets']} tickets | " \
+            f"{event['total_amount'] *200} VNĐ | " \
+            f"{event['booking_status']} | " \
             f"{event['booking_time']}"
-        )
+        
+        print(log)
+
+        with open("booking_logs.txt", "a", encoding="utf-8") as f:
+            f.write(log + "\n")
 
 
         # ----------------------------------------------------
