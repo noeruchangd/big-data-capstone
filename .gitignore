@@ -7,3 +7,4 @@ error_log.txt
 .venv/
 test.ipynb
 movies.json
+test.py

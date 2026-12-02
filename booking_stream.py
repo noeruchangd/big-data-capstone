@@ -83,11 +83,11 @@ print("=" * 60)
 # 3. KAFKA CONFIGURATION
 # ============================================================
 
-kafka_bootstrap_servers = "127.0.0.1:9092"
-kafka_topic = "booking_events"
+KAFKA_BOOTSTRAP_SERVERS = "127.0.0.1:9092"
+BOOKING_TOPIC = "booking_events"
 
-print("Kafka:", kafka_bootstrap_servers)
-print("Topic:", kafka_topic)
+print("Kafka:", KAFKA_BOOTSTRAP_SERVERS)
+print("Topic:", BOOKING_TOPIC)
 
 
 # ============================================================
@@ -97,18 +97,9 @@ print("Topic:", kafka_topic)
 kafka_df = (
     spark.readStream
     .format("kafka")
-    .option(
-        "kafka.bootstrap.servers",
-        kafka_bootstrap_servers
-    )
-    .option(
-        "subscribe",
-        kafka_topic
-    )
-    .option(
-        "startingOffsets",
-        "latest"
-    )
+    .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS)
+    .option("subscribe", BOOKING_TOPIC)
+    .option("startingOffsets", "latest")
     .load()
 )
 
