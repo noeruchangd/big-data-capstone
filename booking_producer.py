@@ -269,8 +269,8 @@ try:
         
         print(log)
 
-        with open("booking_logs.txt", "a", encoding="utf-8") as f:
-            f.write(log + "\n")
+        # with open("booking_logs.txt", "a", encoding="utf-8") as f:
+        #     f.write(log + "\n")
 
         time.sleep(2)
 

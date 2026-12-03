@@ -1,5 +1,4 @@
 import os
-
 from dotenv import load_dotenv
 
 from pyspark.sql import SparkSession
@@ -32,6 +31,13 @@ mysql_database = os.getenv("MYSQL_DATABASE")
 mysql_user = os.getenv("MYSQL_USER")
 mysql_password = os.getenv("MYSQL_PASSWORD")
 
+hdfs_base_uri = os.getenv("HDFS_URI", "hdfs://localhost:9017")
+hdfs_booking_path = f"{hdfs_base_uri.rstrip('/')}/booking/booking_analytics"
+hdfs_checkpoint_path = f"{hdfs_base_uri.rstrip('/')}/checkpoints/booking_dual_sink_v1"
+
+spark_local_dir = os.getenv("SPARK_LOCAL_DIR", "C:/spark-tmp")
+os.makedirs(spark_local_dir, exist_ok=True)
+
 required_variables = {
     "MYSQL_HOST": mysql_host,
     "MYSQL_PORT": mysql_port,
@@ -59,6 +65,9 @@ if missing_variables:
 spark = (
     SparkSession.builder
     .appName("MovieBookingStreaming")
+    .config("spark.local.dir", spark_local_dir)
+    .config("spark.hadoop.hadoop.tmp.dir", spark_local_dir)
+    .config("spark.hadoop.mapreduce.fileoutputcommitter.algorithm.version", "1")
     .config(
         "spark.jars.packages",
         "org.apache.spark:spark-sql-kafka-0-10_2.13:4.2.0,"
@@ -68,6 +77,10 @@ spark = (
         "spark.hadoop.fs.file.impl",
         "org.apache.hadoop.fs.RawLocalFileSystem"
     )
+    .config(
+        "spark.hadoop.fs.hdfs.impl",
+        "org.apache.hadoop.hdfs.DistributedFileSystem"
+    )
     .getOrCreate()
 )
 
@@ -76,6 +89,9 @@ spark.sparkContext.setLogLevel("WARN")
 print("=" * 60)
 print("SPARK SESSION STARTED")
 print("Spark Version:", spark.version)
+print("Spark Local Dir:", spark_local_dir)
+print("HDFS Target:", hdfs_booking_path)
+print("HDFS Checkpoint:", hdfs_checkpoint_path)
 print("=" * 60)
 
 
@@ -83,8 +99,8 @@ print("=" * 60)
 # 3. KAFKA CONFIGURATION
 # ============================================================
 
-KAFKA_BOOTSTRAP_SERVERS = "127.0.0.1:9092"
-BOOKING_TOPIC = "booking_events"
+KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "127.0.0.1:9092")
+BOOKING_TOPIC = os.getenv("BOOKING_TOPIC", "booking_events")
 
 print("Kafka:", KAFKA_BOOTSTRAP_SERVERS)
 print("Topic:", BOOKING_TOPIC)
@@ -100,6 +116,7 @@ kafka_df = (
     .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS)
     .option("subscribe", BOOKING_TOPIC)
     .option("startingOffsets", "latest")
+    .option("failOnDataLoss", "false")
     .load()
 )
 
@@ -155,8 +172,6 @@ booking_df = (
 
 transformed_df = (
     booking_df
-
-    # Convert string to timestamp
     .withColumn(
         "booking_time",
         to_timestamp(
@@ -164,31 +179,18 @@ transformed_df = (
             "yyyy-MM-dd'T'HH:mm:ss.SSSSSS"
         )
     )
-
-    # Extract booking date
     .withColumn(
         "booking_date",
         to_date(col("booking_time"))
     )
-
-    # Extract booking hour
     .withColumn(
         "booking_hour",
         hour(col("booking_time"))
     )
-
-    # Calculate revenue category
     .withColumn(
         "revenue_category",
-        when(
-            col("total_amount") < 500,
-            "Low"
-        )
-        .when(
-            (col("total_amount") >= 500)
-            & (col("total_amount") < 1000),
-            "Medium"
-        )
+        when(col("total_amount") < 500, "Low")
+        .when((col("total_amount") >= 500) & (col("total_amount") < 1000), "Medium")
         .otherwise("High")
     )
 )
@@ -208,62 +210,33 @@ valid_booking_df = (
     .filter(col("ticket_price") >= 0)
     .filter(col("total_amount").isNotNull())
     .filter(col("total_amount") >= 0)
-    .filter(col("booking_status").isin(
-        "CONFIRMED",
-        "CANCELLED"
-    ))
+    .filter(col("booking_status").isin("CONFIRMED", "CANCELLED"))
     .filter(col("booking_time").isNotNull())
 )
 
 
 # ============================================================
-# 10. MYSQL UPSERT FUNCTION
+# 10. HELPER FUNCTIONS FOR HDFS & MYSQL
 # ============================================================
 
-def write_to_mysql(batch_df, batch_id):
-
-    print("=" * 60)
-    print(f"PROCESSING SPARK BATCH: {batch_id}")
-
-    if batch_df.isEmpty():
-        print("No records in this batch.")
-        return
-
-    print("Records received:", batch_df.count())
-
-    # --------------------------------------------------------
-    # Select columns in MySQL table order
-    # --------------------------------------------------------
-
-    mysql_df = batch_df.select(
-        "booking_id",
-        "movie_id",
-        "movie_name",
-        "city",
-        "theater",
-        "tickets",
-        "ticket_price",
-        "total_amount",
-        "booking_status",
-        "booking_time",
-        "booking_date",
-        "booking_hour",
-        "revenue_category"
+def write_batch_to_hdfs(ordered_df, batch_id):
+    (
+        ordered_df
+        .write
+        .mode("append")
+        .partitionBy("booking_date")
+        .option("compression", "none")
+        .parquet(hdfs_booking_path)
     )
+    print(f"Batch {batch_id} appended to HDFS Parquet: {hdfs_booking_path}")
 
-    # --------------------------------------------------------
-    # Convert Spark rows to tuples
-    # --------------------------------------------------------
 
-    rows = mysql_df.collect()
+def write_batch_to_mysql(ordered_df, batch_id):
+    rows = ordered_df.collect()
 
     if not rows:
         print("No valid records after transformation.")
         return
-
-    # --------------------------------------------------------
-    # MySQL connection
-    # --------------------------------------------------------
 
     import mysql.connector
 
@@ -276,10 +249,6 @@ def write_to_mysql(batch_df, batch_id):
     )
 
     cursor = connection.cursor()
-
-    # --------------------------------------------------------
-    # UPSERT query
-    # --------------------------------------------------------
 
     upsert_query = """
     INSERT INTO booking_analytics (
@@ -317,7 +286,6 @@ def write_to_mysql(batch_df, batch_id):
     """
 
     try:
-
         data = [
             (
                 row["booking_id"],
@@ -337,44 +305,58 @@ def write_to_mysql(batch_df, batch_id):
             for row in rows
         ]
 
-        cursor.executemany(
-            upsert_query,
-            data
-        )
-
+        cursor.executemany(upsert_query, data)
         connection.commit()
 
-        print(
-            f"Batch {batch_id} successfully "
-            f"UPSERTED {len(data)} records into MySQL."
-        )
-
-        # ----------------------------------------------------
-        # Show processed records
-        # ----------------------------------------------------
-
-        mysql_df.show(
-            truncate=False
-        )
+        print(f"Batch {batch_id} successfully UPSERTED {len(data)} records into MySQL.")
 
     except mysql.connector.Error as e:
-
         connection.rollback()
-
-        print(
-            f"MySQL error while processing batch {batch_id}."
-        )
-
-        raise RuntimeError(
-            "MySQL batch write failed."
-        ) from e
+        print(f"MySQL error while processing batch {batch_id}.")
+        raise RuntimeError("MySQL batch write failed.") from e
 
     finally:
-
         cursor.close()
         connection.close()
-
         print("MySQL connection closed.")
+
+
+def write_batch_sinks(batch_df, batch_id):
+    print("=" * 60)
+    print(f"PROCESSING SPARK BATCH: {batch_id}")
+
+    ordered_df = (
+        batch_df.select(
+            "booking_id",
+            "movie_id",
+            "movie_name",
+            "city",
+            "theater",
+            "tickets",
+            "ticket_price",
+            "total_amount",
+            "booking_status",
+            "booking_time",
+            "booking_date",
+            "booking_hour",
+            "revenue_category"
+        )
+        .persist()
+    )
+
+    try:
+        record_count = ordered_df.count()
+        print("Records received:", record_count)
+
+        if record_count == 0:
+            print("No valid records after transformation.")
+            return
+
+        write_batch_to_hdfs(ordered_df, batch_id)
+        write_batch_to_mysql(ordered_df, batch_id)
+        ordered_df.show(truncate=False)
+    finally:
+        ordered_df.unpersist()
 
 
 # ============================================================
@@ -383,12 +365,9 @@ def write_to_mysql(batch_df, batch_id):
 
 query = (
     valid_booking_df.writeStream
-    .foreachBatch(write_to_mysql)
+    .foreachBatch(write_batch_sinks)
     .outputMode("append")
-    .option(
-        "checkpointLocation",
-        "./checkpoints/booking_mysql_v2"
-    )
+    .option("checkpointLocation", hdfs_checkpoint_path)
     .start()
 )
 
@@ -398,9 +377,12 @@ query = (
 # ============================================================
 
 print("=" * 60)
-print("KAFKA -> PYSPARK -> MYSQL")
+print("KAFKA -> PYSPARK -> HDFS + MYSQL")
 print("REAL-TIME BOOKING STREAMING STARTED")
 print("Waiting for booking events...")
 print("=" * 60)
 
-query.awaitTermination()
+try:
+    query.awaitTermination()
+finally:
+    spark.stop()
