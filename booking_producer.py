@@ -125,11 +125,9 @@ cities = [
 
 theaters = [
 
-    "PVR Cinemas",
-    "INOX",
-    "AGS Cinemas",
-    "Cinepolis",
-    "Luxe Cinemas"
+    "CGV",
+    "Beta Cinema",
+    "AGS Cinemas"
 
 ]
 
@@ -216,179 +214,50 @@ try:
 
     while True:
 
-        # ----------------------------------------------------
-        # GENERATE UNIQUE BOOKING ID
-        # ----------------------------------------------------
-
         booking_id += 1
-
-
-        # ----------------------------------------------------
-        # SELECT RANDOM MOVIE
-        # ----------------------------------------------------
-
         movie = random.choice(movies)
-
-
-        # ----------------------------------------------------
-        # SELECT CITY
-        # ----------------------------------------------------
-
         city = random.choice(cities)
-
-
-        # ----------------------------------------------------
-        # SELECT THEATER
-        # ----------------------------------------------------
-
         theater = random.choice(theaters)
-
-
-        # ----------------------------------------------------
-        # GENERATE TICKET COUNT
-        # ----------------------------------------------------
-
         tickets = random.randint(1, 5)
-
-
-        # ----------------------------------------------------
-        # GENERATE TICKET PRICE
-        # ----------------------------------------------------
-
-        ticket_price = random.choice(
-            [
-                150,
-                180,
-                200,
-                250,
-                300
-            ]
-        )
-
-
-        # ----------------------------------------------------
-        # CALCULATE TOTAL AMOUNT
-        # ----------------------------------------------------
-
+        ticket_price = random.choice([150, 180, 200, 250, 300])
         total_amount = tickets * ticket_price
 
-
-        # ----------------------------------------------------
-        # SELECT REALISTIC BOOKING HOUR
-        # ----------------------------------------------------
-
         booking_hour = random.choices(
-
             list(hour_weights.keys()),
-
             weights=list(hour_weights.values()),
-
             k=1
-
         )[0]
 
-
-        # ----------------------------------------------------
-        # GENERATE RANDOM MINUTE AND SECOND
-        # ----------------------------------------------------
-
         booking_minute = random.randint(0, 59)
-
         booking_second = random.randint(0, 59)
-
-        booking_microsecond = random.randint(
-            0,
-            999999
-        )
-
-
-        # ----------------------------------------------------
-        # CREATE BOOKING TIMESTAMP
-        # ----------------------------------------------------
+        booking_microsecond = random.randint(0, 999999)
 
         now = datetime.now()
 
         booking_time = now.replace(
-
             hour=booking_hour,
-
             minute=booking_minute,
-
             second=booking_second,
-
             microsecond=booking_microsecond
-
         )
-
-
-        # ----------------------------------------------------
-        # SELECT BOOKING STATUS
-        # ----------------------------------------------------
 
         status = random.choice(booking_status)
 
-
-        # ----------------------------------------------------
-        # CREATE BOOKING EVENT
-        # ----------------------------------------------------
-
         event = {
-
-            "booking_id":
-                f"B{booking_id}",
-
-            "movie_id":
-                movie["movie_id"],
-
-            "movie_name":
-                movie["movie_name"],
-
-            "city":
-                city,
-
-            "theater":
-                theater,
-
-            "tickets":
-                tickets,
-
-            "ticket_price":
-                ticket_price,
-
-            "total_amount":
-                total_amount,
-
-            "booking_status":
-                status,
-
-            "booking_time":
-                booking_time.isoformat()
-
+            "booking_id": f"B{booking_id}",
+            "movie_id": movie["movie_id"],
+            "movie_name": movie["movie_name"],
+            "city": city,
+            "theater": theater,
+            "tickets": tickets,
+            "ticket_price": ticket_price,
+            "total_amount": total_amount,
+            "booking_status": status,
+            "booking_time": booking_time.isoformat()
         }
 
-        # ----------------------------------------------------
-        # SEND EVENT TO KAFKA
-        # ----------------------------------------------------
-
-        producer.send(
-
-            BOOKING_TOPIC,
-
-            value=event
-
-        )
-
-
-        # ----------------------------------------------------
-        # WAIT FOR KAFKA CONFIRMATION
-        # ----------------------------------------------------
-
+        producer.send(BOOKING_TOPIC, value=event)
         producer.flush()
-
-
-        # ----------------------------------------------------
-        # DISPLAY EVENT
-        # ----------------------------------------------------
 
         log = f"{event['booking_id']} | " \
             f"{event['movie_name']} | " \
@@ -400,29 +269,17 @@ try:
         
         print(log)
 
-        with open("booking_logs.txt", "a", encoding="utf-8") as f:
-            f.write(log + "\n")
-
-
-        # ----------------------------------------------------
-        # GENERATE ONE EVENT EVERY 2 SECONDS
-        # ----------------------------------------------------
+        # with open("booking_logs.txt", "a", encoding="utf-8") as f:
+        #     f.write(log + "\n")
 
         time.sleep(2)
-
-
-# ============================================================
-# STOP PRODUCER SAFELY
-# ============================================================
 
 except KeyboardInterrupt:
 
     print("\n")
     print("Stopping Kafka producer...")
 
-
 finally:
 
     producer.close()
-
     print("Kafka producer stopped.")
