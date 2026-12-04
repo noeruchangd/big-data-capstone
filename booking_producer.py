@@ -131,6 +131,8 @@ theaters = [
 
 ]
 
+# IMPORTANT ASSUMPTION: Each theater in a city has 20 rooms (could be multiple theaters in the same chain in the same city)
+# Each room has 45 seats
 
 # ============================================================
 # BOOKING STATUS

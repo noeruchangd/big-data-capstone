@@ -58,3 +58,56 @@ CREATE TABLE booking_analytics (
     CONSTRAINT chk_booking_hour
         CHECK (booking_hour BETWEEN 0 AND 23)
 );
+
+CREATE TABLE concessions (
+    concession_item_id VARCHAR(20) PRIMARY KEY,
+    concession_item VARCHAR(200) NOT NULL,
+    unit_price BIGINT NOT NULL,
+    
+    CONSTRAINT chk_concession_price
+        CHECK (unit_price >= 0)
+);
+
+CREATE TABLE concessions_analytics (
+    concession_order_id VARCHAR(50) PRIMARY KEY,
+    booking_id VARCHAR(50) NOT NULL,
+    concession_item_id VARCHAR(20) NOT NULL,
+    concession_item VARCHAR(200) NOT NULL,
+
+    unit_price BIGINT NOT NULL,
+    total_price BIGINT NOT NULL,
+
+    CONSTRAINT pk_concession
+        FOREIGN KEY (concession_item_id)
+        REFERENCES concessions(concession_item_id),
+    
+    CONSTRAINT chk_concession_price
+        CHECK (unit_price >= 0),
+
+    CONSTRAINT chk_concession_total_amount
+        CHECK (total_price >= 0)
+);
+
+CREATE TABLE seating_reservations (
+    seat_id VARCHAR(20) NOT NULL,
+    room_id VARCHAR(20) NOT NULL,
+    theater VARCHAR(20) NOT NULL,
+    book_status ENUM('AVAILABLE', 'BOOKED', 'HELD') NOT NULL,
+    booking_id VARCHAR(50),
+    expired_time TIMESTAMP,
+
+    CONSTRAINT pk_seating
+        PRIMARY KEY (seat_id, room_id, theater),
+    
+    CONSTRAINT fk_booking
+        FOREIGN KEY (booking_id)
+        REFERENCES booking_analytics(booking_id),
+
+    CONSTRAINT chk_booking_id 
+        CHECK (book_status = 'AVAILABLE' OR booking_id IS NOT NULL),
+
+    CONSTRAINT chk_expired_time
+        CHECK (book_status = 'AVAILABLE' OR 
+        (expired_time IS NOT NULL AND expired_time > CURTIME())
+        )
+);
