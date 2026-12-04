@@ -74,6 +74,7 @@ CREATE TABLE concessions_analytics (
     concession_item_id VARCHAR(20) NOT NULL,
     concession_item VARCHAR(200) NOT NULL,
 
+    units INT NOT NULL,
     unit_price BIGINT NOT NULL,
     total_price BIGINT NOT NULL,
 
