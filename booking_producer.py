@@ -27,34 +27,21 @@ BOOKING_TOPIC = os.getenv(
 # ============================================================
 
 def kafka_available(servers: str) -> bool:
-    """
-    Check whether at least one Kafka broker is reachable.
-    """
-
+    """Check whether at least one Kafka broker is reachable."""
     for server in [s.strip() for s in servers.split(",") if s.strip()]:
-
         try:
             host, port = server.rsplit(":", 1)
-
-            with socket.create_connection(
-                (host, int(port)),
-                timeout=5
-            ):
+            with socket.create_connection((host, int(port)), timeout=5):
                 return True
-
         except (OSError, ValueError):
             continue
-
     return False
 
 
 if not kafka_available(KAFKA_BOOTSTRAP_SERVERS):
-
     raise RuntimeError(
-        f"Kafka broker is not reachable at "
-        f"{KAFKA_BOOTSTRAP_SERVERS}. "
-        "Start Kafka first with "
-        "'docker compose up -d kafka'."
+        f"Kafka broker is not reachable at {KAFKA_BOOTSTRAP_SERVERS}. "
+        "Start Kafka first with 'docker compose up -d kafka'."
     )
 
 
@@ -64,9 +51,7 @@ if not kafka_available(KAFKA_BOOTSTRAP_SERVERS):
 
 producer = KafkaProducer(
     bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS,
-
-    value_serializer=lambda value:
-        json.dumps(value).encode("utf-8")
+    value_serializer=lambda value: json.dumps(value, ensure_ascii=False).encode("utf-8"),
 )
 
 
@@ -75,77 +60,49 @@ producer = KafkaProducer(
 # ============================================================
 
 movies = [
-
     {
-        "movie_id": 1311031,
-        "movie_name": "Spider-Man: Brand New Day"
+        "movie_id": "MOV_VN2_2026",
+        "movie_name": "Violent Night 2",
     },
-
     {
-        "movie_id": 1061474,
-        "movie_name": "The Odyssey"
+        "movie_id": "MOV_ODYSSEY_2026",
+        "movie_name": "The Odyssey",
     },
-
     {
-        "movie_id": 1299651,
-        "movie_name": "Hoppers"
+        "movie_id": "MOV_SMBND_2026",
+        "movie_name": "Spider-Man: Brand New Day",
     },
-
-    {
-        "movie_id": 1242898,
-        "movie_name": "Predator: Badlands"
-    },
-
-    {
-        "movie_id": 1234821,
-        "movie_name": "Jurassic World Rebirth"
-    }
-
 ]
 
-
-# ============================================================
-# CITY MASTER DATA
-# ============================================================
-
-cities = [
-
-    "Danang",
-    "Hanoi",
-    "Haiphong",
-    "Hue",
-    "HCMC"
-
+locations = [
+    {
+        "city": "Hà Nội",
+        "theaters": [
+            "CGV Hà Nội Centerpoint",
+            "CGV Vincom Bà Triệu",
+        ],
+    },
+    {
+        "city": "TP. Hồ Chí Minh",
+        "theaters": [
+            "CGV Vincom Landmark 81",
+        ],
+    },
+    {
+        "city": "Đà Nẵng",
+        "theaters": [
+            "CGV Vincom Đà Nẵng",
+        ],
+    },
 ]
 
-
-# ============================================================
-# THEATER MASTER DATA
-# ============================================================
-
-theaters = [
-
-    "CGV",
-    "Beta Cinema",
-    "AGS Cinemas"
-
-]
-
-
-# ============================================================
-# BOOKING STATUS
-# ============================================================
-# Approximately:
-# 75% CONFIRMED
-# 25% CANCELLED
-
-booking_status = [
-
+ticket_prices_vnd = [105000, 115000, 125000, 135000, 145000, 150000, 160000]
+concession_prices_vnd = [0, 0, 95000, 135000]
+booking_statuses = [
     "CONFIRMED",
     "CONFIRMED",
     "CONFIRMED",
-    "CANCELLED"
-
+    "CANCELLED",
 ]
 
 
@@ -155,8 +112,7 @@ booking_status = [
 # Using current timestamp prevents duplicate IDs when
 # the producer is restarted.
 
-booking_id = int(datetime.now().timestamp())
-
+booking_seq = int(datetime.now().timestamp())
 
 # ============================================================
 # REALISTIC BOOKING HOUR DISTRIBUTION
@@ -164,7 +120,6 @@ booking_id = int(datetime.now().timestamp())
 # Movie bookings are more common during evening/night hours.
 
 hour_weights = {
-
     9: 2,
     10: 3,
     11: 4,
@@ -179,9 +134,16 @@ hour_weights = {
     20: 10,
     21: 9,
     22: 6,
-    23: 3
-
+    23: 3,
 }
+
+
+def get_revenue_category(amount: int) -> str:
+    if amount >= 500000:
+        return "High"
+    if amount >= 200000:
+        return "Medium"
+    return "Low"
 
 
 # ============================================================
@@ -189,19 +151,17 @@ hour_weights = {
 # ============================================================
 
 print("=" * 60)
-print("MOVIE TICKET KAFKA PRODUCER")
+print("MOVIE TICKET KAFKA PRODUCER (movie_ticket_db)")
 print("=" * 60)
-
 print(f"Kafka Server : {KAFKA_BOOTSTRAP_SERVERS}")
 print(f"Kafka Topic  : {BOOKING_TOPIC}")
 print("Status       : RUNNING")
 print("")
-
 print("Generating realistic booking events...")
 print("Booking hours: 09:00 AM - 11:59 PM")
 print("Peak hours   : 06:00 PM - 09:00 PM")
+print("Max seats    : 8 per booking")
 print("")
-
 print("Press CTRL + C to stop.")
 print("=" * 60)
 
@@ -211,75 +171,79 @@ print("=" * 60)
 # ============================================================
 
 try:
-
     while True:
+        booking_seq += 1
+        booking_id = f"BK_{datetime.now().strftime('%Y%m%d')}_{booking_seq}"
 
-        booking_id += 1
         movie = random.choice(movies)
-        city = random.choice(cities)
-        theater = random.choice(theaters)
-        tickets = random.randint(1, 5)
-        ticket_price = random.choice([150, 180, 200, 250, 300])
-        total_amount = tickets * ticket_price
+        location = random.choice(locations)
+        city = location["city"]
+        theater = random.choice(location["theaters"])
+
+        tickets = random.randint(1, 8)
+        ticket_price = random.choice(ticket_prices_vnd)
+        ticket_subtotal = tickets * ticket_price
+
+        concession_amount = random.choice(concession_prices_vnd)
+        discount_amount = 40000 if (ticket_subtotal + concession_amount) >= 200000 and random.random() < 0.3 else 0
+        total_amount = max(0, ticket_subtotal + concession_amount - discount_amount)
 
         booking_hour = random.choices(
             list(hour_weights.keys()),
             weights=list(hour_weights.values()),
-            k=1
+            k=1,
         )[0]
 
-        booking_minute = random.randint(0, 59)
-        booking_second = random.randint(0, 59)
-        booking_microsecond = random.randint(0, 999999)
-
         now = datetime.now()
-
         booking_time = now.replace(
             hour=booking_hour,
-            minute=booking_minute,
-            second=booking_second,
-            microsecond=booking_microsecond
+            minute=random.randint(0, 59),
+            second=random.randint(0, 59),
+            microsecond=random.randint(0, 999999),
         )
 
-        status = random.choice(booking_status)
+        status = random.choice(booking_statuses)
+        revenue_category = get_revenue_category(total_amount)
 
         event = {
-            "booking_id": f"B{booking_id}",
+            "booking_id": booking_id,
             "movie_id": movie["movie_id"],
             "movie_name": movie["movie_name"],
             "city": city,
             "theater": theater,
             "tickets": tickets,
             "ticket_price": ticket_price,
+            "concession_amount": concession_amount,
+            "discount_amount": discount_amount,
             "total_amount": total_amount,
             "booking_status": status,
-            "booking_time": booking_time.isoformat()
+            "booking_time": booking_time.isoformat(),
+            "booking_date": booking_time.strftime("%Y-%m-%d"),
+            "booking_hour": booking_hour,
+            "revenue_category": revenue_category,
         }
 
         producer.send(BOOKING_TOPIC, value=event)
         producer.flush()
 
-        log = f"{event['booking_id']} | " \
-            f"{event['movie_name']} | " \
-            f"{event['city']} | " \
-            f"{event['tickets']} tickets | " \
-            f"{event['total_amount'] *200} VNĐ | " \
-            f"{event['booking_status']} | " \
+        log = (
+            f"{event['booking_id']} | "
+            f"{event['movie_name']} | "
+            f"{event['city']} | "
+            f"{event['theater']} | "
+            f"{event['tickets']} seats | "
+            f"{event['total_amount']:,} VNĐ | "
+            f"{event['booking_status']} | "
             f"{event['booking_time']}"
-        
+        )
         print(log)
 
-        # with open("booking_logs.txt", "a", encoding="utf-8") as f:
-        #     f.write(log + "\n")
-
-        time.sleep(2)
+        time.sleep(10)
 
 except KeyboardInterrupt:
-
     print("\n")
     print("Stopping Kafka producer...")
 
 finally:
-
     producer.close()
     print("Kafka producer stopped.")
