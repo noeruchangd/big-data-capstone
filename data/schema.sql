@@ -92,13 +92,14 @@ CREATE TABLE concessions_analytics (
 CREATE TABLE seating_reservations (
     seat_id VARCHAR(20) NOT NULL,
     room_id VARCHAR(20) NOT NULL,
-    theater VARCHAR(20) NOT NULL,
+    theater VARCHAR(150) NOT NULL,
+    city VARCHAR(100) NOT NULL,
     book_status ENUM('AVAILABLE', 'BOOKED', 'HELD') NOT NULL,
     booking_id VARCHAR(50),
     expired_time TIMESTAMP,
 
     CONSTRAINT pk_seating
-        PRIMARY KEY (seat_id, room_id, theater),
+        PRIMARY KEY (seat_id, room_id, theater, city),
     
     CONSTRAINT fk_booking
         FOREIGN KEY (booking_id)

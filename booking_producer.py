@@ -187,6 +187,33 @@ hour_weights = {
 
 
 # ============================================================
+# CONCESSION MASTER DATA
+# ============================================================
+
+concessions = {
+    'C011001': ['Small Popcorn', 35000],
+    'C011002': ['Medium Popcorn', 50000],
+    'C011003': ['Large Popcorn', 75000],
+    'C012003': ['Large Caramel Popcorn', 85000],
+    'C013003': ['Large Cheese Popcorn', 85000],
+    'C014003': ['Large Strawberry Popcorn', 85000],
+    'C015003': ['Large Rainbow Popcorn', 85000],
+    'C021001': ['Small Cola', 20000],
+    'C021002': ['Medium Cola', 30000],
+    'C021003': ['Jumbo Cola', 40000],
+    'C022001': ['Small Tea', 20000],
+    'C022002': ['Medium Tea', 30000],
+    'C022003': ['Jumbo Tea', 40000],
+    'C023001': ['Small Juice', 30000],
+    'C023002': ['Medium Juice', 40000],
+    'C023003': ['Jumbo Juice', 50000],
+    'C031001': ['Chocolate Bar', 30000],
+    'C032001': ['Candy Bar', 30000],
+    'C033001': ['Granola Bar', 20000]
+}
+
+
+# ============================================================
 # START PRODUCER
 # ============================================================
 
@@ -245,16 +272,56 @@ try:
 
         status = random.choice(booking_status)
 
+        concession_ids = []
+        concession_names = []
+        concession_unit_prices = []
+        concession_units = []
+        concession_totals = []
+        concession_status = random.randint(0, 1)
+        while concession_status == 1:
+            # Fetch a new concession.
+            concession_id = random.choice(list(concessions.keys()))
+            while concession_id in concession_ids:
+                concession_id = random.choice(list(concessions.keys()))
+            concession_name = concessions[concession_id][0]
+            concession_unit_price = concessions[concession_id][1]
+            units = random.randint(0, 5)
+            concession_total_amount = concession_unit_price * units
+            # Append concession.
+            concession_ids.append(concession_id)
+            concession_names.append(concession_name)
+            concession_unit_prices.append(concession_unit_price)
+            concession_units.append(unit)
+            concession_totals.append(concession_total_amount)
+            # 50% of another concession - up to 5. Simulating the decreasing frequency of larger orders.
+            concession_status = random.randint(0, 1)
+            if len(concession_ids) >= 5:
+                concession_status = 0
+
+        theater_id = random.ranint(1, 20)
+
+        seat_id = []
+        while len(seat_id) < tickets:
+            temp = random.ranint(1, 45)
+            seat_id.append(temp)
+
         event = {
             "booking_id": f"B{booking_id}",
             "movie_id": movie["movie_id"],
             "movie_name": movie["movie_name"],
             "city": city,
             "theater": theater,
+            "theater_id": theater_id,
+            "seat_id": seat_id,
             "tickets": tickets,
             "ticket_price": ticket_price,
             "total_amount": total_amount,
             "booking_status": status,
+            "concession_id": concession_ids,
+            "concession_name": concession_names,
+            'concession_unit_price': concession_unit_prices,
+            'concession_unit': concession_units,
+            'concession_total': concession_totals,
             "booking_time": booking_time.isoformat()
         }
 
@@ -264,10 +331,20 @@ try:
         log = f"{event['booking_id']} | " \
             f"{event['movie_name']} | " \
             f"{event['city']} | " \
+            f"{event['theater']} | " \
+            f"no. {event['theater_id']} | " \
+            f"in {event['seat_id']} | " \
             f"{event['tickets']} tickets | " \
             f"{event['total_amount'] *200} VNĐ | " \
             f"{event['booking_status']} | " \
+            'concessions' \
+            f"{event['concession_id']} | " \
+            f"{event['concession_name']} | " \
+            f"{event['concession_unit_price']} | " \
+            f"{event['concession_unit']} | " \
+            f"{event['concession_total']} | " \
             f"{event['booking_time']}"
+            
         
         print(log)
 
