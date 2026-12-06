@@ -272,21 +272,21 @@ def store_booking_batch(
             f"Quarantined records: {invalid_count}"
         )
 
-        # if config.write_quarantine and invalid_count > 0:
-        #     _write_parquet(
-        #         invalid_df.withColumn("city_clean", lower(coalesce(col("city"), lit("unknown")))),
-        #         config.hdfs_quarantine_path,
-        #         config,
-        #         partition_cols=("booking_date",),
-        #     )
+        if config.write_quarantine and invalid_count > 0:
+            _write_parquet(
+                invalid_df.withColumn("city_clean", lower(coalesce(col("city"), lit("unknown")))),
+                config.hdfs_quarantine_path,
+                config,
+                partition_cols=("booking_date",),
+            )
 
-        # if valid_count > 0:
-        #     _write_parquet(
-        #         cleaned_df,
-        #         config.hdfs_booking_path,
-        #         config,
-        #         partition_cols=config.partition_cols,
-        #     )
+        if valid_count > 0:
+            _write_parquet(
+                cleaned_df,
+                config.hdfs_booking_path,
+                config,
+                partition_cols=config.partition_cols,
+            )
 
         return cleaned_df
     finally:

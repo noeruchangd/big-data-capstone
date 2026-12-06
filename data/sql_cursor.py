@@ -59,11 +59,11 @@ class MySQLDatabase:
             locked_row = cursor.fetchone()
             if not locked_row:
                 conn.rollback()
-                return False
+                return "Non-existed seat"
 
             cursor.execute(
                 """
-                SELECT 1
+                SELECT shi.hold_id, shi.showtime_id, shi.seat_id
                 FROM seat_hold_items shi
                 JOIN seat_holds sh ON sh.hold_id = shi.hold_id
                 WHERE sh.showtime_id = %s
@@ -74,11 +74,30 @@ class MySQLDatabase:
                 """,
                 (showtime_id, seat_id),
             )
-            existing_hold = cursor.fetchone()
-            if existing_hold:
+            seat_taken = cursor.fetchone()
+            if seat_taken:
                 conn.rollback()
-                return False
+                return f"Held seat: {seat_taken}"
 
+            cursor.execute(
+                """
+                SELECT 1
+                FROM booking_seats bs
+                JOIN bookings b ON b.booking_id = bs.booking_id
+                WHERE bs.showtime_id = %s
+                AND bs.seat_id = %s
+                AND b.booking_status NOT IN ('CANCELLED', 'EXPIRED')
+
+                LIMIT 1
+                """,
+                (showtime_id, seat_id),
+            )
+            seat_taken = cursor.fetchone()
+            if seat_taken:
+                conn.rollback()
+                return "Booked seat"
+
+            # print(f"Valid: Hold ID: {hold_id} | Showtime ID: {showtime_id} | Seat ID: {seat_id}")
             cursor.execute(
                 """
                 INSERT INTO seat_hold_items (hold_id, showtime_id, seat_id)
@@ -93,7 +112,9 @@ class MySQLDatabase:
         except mysql.connector.Error as err:
             conn.rollback()
             if err.errno == 1062:
-                return False
+                print("O")
+                return "Duplicated records"
+            return err
         finally:
             if cursor:
                 cursor.close()

@@ -184,8 +184,9 @@ def _build_booking_behavior_df(
                 F.concat_ws(
                     " ",
                     F.col("show_date").cast("string"),
-                    F.col("start_time").cast("string"),
-                )
+                    F.date_format(F.col("start_time"), "HH:mm:ss"),
+                ),
+                "yyyy-MM-dd HH:mm:ss",
             ),
         )
         .withColumn(

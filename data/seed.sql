@@ -223,16 +223,16 @@ INSERT INTO booking_seats (booking_id, showtime_id, seat_id, seat_price) VALUES
 ('BK_20261204_0008', 2, 4,  125000),
 ('BK_20261204_0009', 3, 24, 185000);;
 
-INSERT INTO booking_concessions (booking_id, concession_id, quantity, unit_price, line_total) VALUES
-('BK_20261204_0001', 5, 1, 95000,  95000),
-('BK_20261204_0002', 6, 1, 135000, 135000),
-('BK_20261204_0003', 5, 1, 95000,  95000),
-('BK_20261204_0004', 1, 1, 65000,  65000),
-('BK_20261204_0005', 3, 1, 38000,  38000),
-('BK_20261204_0006', 6, 1, 135000, 135000),
-('BK_20261204_0007', 2, 1, 75000,  75000),
-('BK_20261204_0008', 4, 1, 45000,  45000),
-('BK_20261204_0009', 5, 1, 95000,  95000);
+INSERT INTO booking_concessions (booking_id, concession_id, quantity) VALUES
+('BK_20261204_0001', 5, 1),
+('BK_20261204_0002', 6, 1),
+('BK_20261204_0003', 5, 1),
+('BK_20261204_0004', 1, 1),
+('BK_20261204_0005', 3, 1),
+('BK_20261204_0006', 6, 1),
+('BK_20261204_0007', 2, 1),
+('BK_20261204_0008', 4, 1),
+('BK_20261204_0009', 5, 1);
 
 INSERT INTO payments (
     booking_id, payment_method, amount, transaction_ref, status, paid_at, created_at

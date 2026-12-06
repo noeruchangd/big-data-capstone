@@ -258,13 +258,9 @@ CREATE TABLE IF NOT EXISTS booking_concessions (
     booking_id VARCHAR(50) NOT NULL,
     concession_id BIGINT NOT NULL,
     quantity INT NOT NULL,
-    unit_price BIGINT NOT NULL,
-    line_total BIGINT NOT NULL,
     CONSTRAINT fk_bc_booking FOREIGN KEY (booking_id) REFERENCES bookings(booking_id) ON DELETE CASCADE,
     CONSTRAINT fk_bc_concession FOREIGN KEY (concession_id) REFERENCES concessions(concession_id),
-    CONSTRAINT chk_bc_qty CHECK (quantity > 0),
-    CONSTRAINT chk_bc_unit_price CHECK (unit_price >= 0),
-    CONSTRAINT chk_bc_line_total CHECK (line_total >= 0)
+    CONSTRAINT chk_bc_qty CHECK (quantity > 0)
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS payments (
