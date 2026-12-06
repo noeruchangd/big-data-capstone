@@ -14,6 +14,7 @@ DROP TABLE IF EXISTS bookings;
 DROP TABLE IF EXISTS seat_hold_items;
 DROP TABLE IF EXISTS seat_holds;
 DROP TABLE IF EXISTS showtimes;
+DROP TABLE IF EXISTS showtime_seats;
 DROP TABLE IF EXISTS seats;
 DROP TABLE IF EXISTS auditoriums;
 DROP TABLE IF EXISTS theaters;
@@ -110,6 +111,14 @@ CREATE TABLE IF NOT EXISTS showtimes (
     KEY idx_showtimes_lookup (auditorium_id, show_date, movie_id)
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS showtime_seats (
+    showtime_id BIGINT NOT NULL,
+    seat_id INT NOT NULL,
+    PRIMARY KEY (showtime_id, seat_id),
+    CONSTRAINT fk_showtime_seats_showtime FOREIGN KEY (showtime_id) REFERENCES showtimes(showtime_id),
+    CONSTRAINT fk_showtime_seats_seat FOREIGN KEY (seat_id) REFERENCES seats(seat_id)
+) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS users (
     user_id BIGINT AUTO_INCREMENT PRIMARY KEY,
     full_name VARCHAR(150) NOT NULL,
@@ -118,8 +127,8 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash VARCHAR(255) NOT NULL,
     membership_tier ENUM('MEMBER', 'VIP', 'VVIP') NOT NULL DEFAULT 'MEMBER',
     loyalty_points INT NOT NULL DEFAULT 0,
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
     CONSTRAINT chk_user_points CHECK (loyalty_points >= 0)
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
@@ -132,8 +141,8 @@ CREATE TABLE IF NOT EXISTS vouchers (
     discount_value BIGINT NOT NULL,
     max_discount_amount BIGINT,
     min_order_amount BIGINT NOT NULL DEFAULT 0,
-    valid_from DATETIME NOT NULL,
-    valid_until DATETIME NOT NULL,
+    valid_from DATETIME(6) NOT NULL,
+    valid_until DATETIME(6) NOT NULL,
     max_total_uses INT,
     current_uses INT NOT NULL DEFAULT 0,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
@@ -148,8 +157,8 @@ CREATE TABLE IF NOT EXISTS user_vouchers (
     user_id BIGINT NOT NULL,
     voucher_id BIGINT NOT NULL,
     status ENUM('AVAILABLE', 'USED', 'EXPIRED') NOT NULL DEFAULT 'AVAILABLE',
-    assigned_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    used_at DATETIME,
+    assigned_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    used_at DATETIME(6),
     CONSTRAINT fk_uv_user FOREIGN KEY (user_id) REFERENCES users(user_id),
     CONSTRAINT fk_uv_voucher FOREIGN KEY (voucher_id) REFERENCES vouchers(voucher_id),
     UNIQUE KEY uq_user_voucher_once (user_id, voucher_id)
@@ -162,7 +171,7 @@ CREATE TABLE IF NOT EXISTS concessions (
     category ENUM('POPCORN', 'DRINK', 'SNACK', 'COMBO') NOT NULL,
     description VARCHAR(255),
     price BIGINT NOT NULL,
-    expires_at DATETIME NULL,
+    expires_at DATETIME(6) NULL,
     is_available BOOLEAN NOT NULL DEFAULT TRUE,
     image_url VARCHAR(500),
     CONSTRAINT chk_concession_price CHECK (price >= 0)
@@ -184,8 +193,9 @@ CREATE TABLE IF NOT EXISTS seat_holds (
     hold_id BIGINT AUTO_INCREMENT PRIMARY KEY,
     user_id BIGINT NOT NULL,
     showtime_id BIGINT NOT NULL,
-    hold_started_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    expires_at DATETIME NOT NULL,
+    hold_started_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    expires_at DATETIME(6) NOT NULL,
+    -- ACTIVE (reserved seat), EXPIRED (timed out), CONVERTED (ticket purchased), RELEASED (manually cancelled).
     status ENUM('ACTIVE', 'EXPIRED', 'CONVERTED', 'RELEASED') NOT NULL DEFAULT 'ACTIVE',
     CONSTRAINT fk_hold_user FOREIGN KEY (user_id) REFERENCES users(user_id),
     CONSTRAINT fk_hold_showtime FOREIGN KEY (showtime_id) REFERENCES showtimes(showtime_id),
@@ -199,7 +209,7 @@ CREATE TABLE IF NOT EXISTS seat_hold_items (
     hold_id BIGINT NOT NULL,
     showtime_id BIGINT NOT NULL,
     seat_id INT NOT NULL,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     CONSTRAINT fk_hold_item_hold FOREIGN KEY (hold_id) REFERENCES seat_holds(hold_id) ON DELETE CASCADE,
     CONSTRAINT fk_hold_item_showtime FOREIGN KEY (showtime_id) REFERENCES showtimes(showtime_id),
     CONSTRAINT fk_hold_item_seat FOREIGN KEY (seat_id) REFERENCES seats(seat_id),
@@ -217,8 +227,8 @@ CREATE TABLE IF NOT EXISTS bookings (
     discount_amount BIGINT NOT NULL DEFAULT 0,
     total_amount BIGINT NOT NULL DEFAULT 0,
     booking_status ENUM('PENDING_PAYMENT', 'CONFIRMED', 'CANCELLED', 'EXPIRED') NOT NULL DEFAULT 'PENDING_PAYMENT',
-    booked_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    confirmed_at TIMESTAMP NULL,
+    booked_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    confirmed_at TIMESTAMP(6) NULL,
     CONSTRAINT fk_bookings_user FOREIGN KEY (user_id) REFERENCES users(user_id),
     CONSTRAINT fk_bookings_showtime FOREIGN KEY (showtime_id) REFERENCES showtimes(showtime_id),
     CONSTRAINT fk_bookings_hold FOREIGN KEY (hold_id) REFERENCES seat_holds(hold_id),
@@ -248,13 +258,9 @@ CREATE TABLE IF NOT EXISTS booking_concessions (
     booking_id VARCHAR(50) NOT NULL,
     concession_id BIGINT NOT NULL,
     quantity INT NOT NULL,
-    unit_price BIGINT NOT NULL,
-    line_total BIGINT NOT NULL,
     CONSTRAINT fk_bc_booking FOREIGN KEY (booking_id) REFERENCES bookings(booking_id) ON DELETE CASCADE,
     CONSTRAINT fk_bc_concession FOREIGN KEY (concession_id) REFERENCES concessions(concession_id),
-    CONSTRAINT chk_bc_qty CHECK (quantity > 0),
-    CONSTRAINT chk_bc_unit_price CHECK (unit_price >= 0),
-    CONSTRAINT chk_bc_line_total CHECK (line_total >= 0)
+    CONSTRAINT chk_bc_qty CHECK (quantity > 0)
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS payments (
@@ -264,8 +270,8 @@ CREATE TABLE IF NOT EXISTS payments (
     amount BIGINT NOT NULL,
     transaction_ref VARCHAR(120) UNIQUE,
     status ENUM('INITIATED', 'SUCCESS', 'FAILED', 'REFUNDED') NOT NULL DEFAULT 'INITIATED',
-    paid_at TIMESTAMP NULL,
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    paid_at TIMESTAMP(6) NULL,
+    created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     CONSTRAINT fk_payments_booking FOREIGN KEY (booking_id) REFERENCES bookings(booking_id),
     CONSTRAINT chk_payment_amount CHECK (amount >= 0)
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -284,7 +290,7 @@ CREATE TABLE IF NOT EXISTS booking_analytics (
     total_amount BIGINT NOT NULL,
 
     booking_status ENUM('CONFIRMED', 'CANCELLED') NOT NULL,
-    booking_time TIMESTAMP NOT NULL,
+    booking_time TIMESTAMP(6) NOT NULL,
     booking_date DATE NOT NULL,
     booking_hour INT NOT NULL,
     revenue_category ENUM('Low', 'Medium', 'High') NOT NULL,
@@ -326,7 +332,7 @@ CREATE TABLE IF NOT EXISTS dash_ceo_overview_city_theater (
     revenue_dod_change_pct DECIMAL(8, 2) NOT NULL DEFAULT 0.00,
     ceo_health_score DECIMAL(5, 2) NOT NULL DEFAULT 0.00,
 
-    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
     PRIMARY KEY (city, theater, screen_format, time_slot, seat_type, booking_date),
     KEY idx_ceo_city_date (city, booking_date),
     KEY idx_ceo_tier (occupancy_tier)
@@ -346,7 +352,7 @@ CREATE TABLE IF NOT EXISTS dash_movie_demand_forecast (
     upper_bound_tickets DOUBLE NOT NULL DEFAULT 0.0,
     model_version VARCHAR(32) NOT NULL DEFAULT 'ema_v1',
 
-    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
     PRIMARY KEY (forecast_date, movie_id, city, horizon_day),
     KEY idx_forecast_movie_city (movie_id, city, forecast_date)
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -376,7 +382,7 @@ CREATE TABLE IF NOT EXISTS dash_concessions_summary (
     concession_revenue BIGINT NOT NULL DEFAULT 0,
     segment_rank INT NOT NULL DEFAULT 0,
 
-    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
     PRIMARY KEY (
         city,
         theater,
@@ -404,7 +410,7 @@ CREATE TABLE IF NOT EXISTS dash_booking_behavior_summary (
     lead_time_p75_hours DOUBLE NOT NULL DEFAULT 0.0,
     lead_time_p90_hours DOUBLE NOT NULL DEFAULT 0.0,
 
-    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
     PRIMARY KEY (metric_scope, dimension_key, booking_date),
     KEY idx_behavior_date_scope (booking_date, metric_scope)
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -421,7 +427,7 @@ CREATE TABLE IF NOT EXISTS dash_payment_methods_summary (
     unsuccessful_tx_count BIGINT NOT NULL DEFAULT 0,
     unsuccessful_ratio DECIMAL(6, 4) NOT NULL DEFAULT 0.0000,
 
-    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
     PRIMARY KEY (payment_method, payment_status, booking_date),
     KEY idx_payments_date_method (booking_date, payment_method)
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;

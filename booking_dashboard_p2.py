@@ -88,6 +88,7 @@ def _build_concessions_df(
             F.col("name").alias("concession_name"),
             "item_type",
             "category",
+            F.col("price").cast(LongType()).alias("unit_price"),
             "expires_at",
             "is_available",
         )
@@ -117,7 +118,6 @@ def _build_concessions_df(
         "booking_id",
         "concession_id",
         F.col("quantity").cast(LongType()).alias("ordered_qty"),
-        F.col("line_total").cast(LongType()).alias("line_total"),
     )
 
     # Enrich streaming batch with time_slot and booking context
@@ -158,6 +158,7 @@ def _build_concessions_df(
         )
 
         # Join confirmed bookings with concession line items and catalog metadata
+        # 2. Compute line_revenue on lines_joined (1 row per booking_concessions line)
         lines_joined = (
             confirmed_stream.join(booking_concessions_df.alias("bc"), on="booking_id", how="inner")
             .join(
@@ -166,6 +167,10 @@ def _build_concessions_df(
                 how="inner",
             )
             .withColumn("expiry_status", classify_expiry(F.col("c.expires_at")))
+            .withColumn(
+                "line_revenue",
+                (F.col("bc.ordered_qty") * F.coalesce(F.col("c.unit_price"), F.lit(0))).cast(LongType()),
+            )
             .withColumn(
                 "standalone_qty",
                 F.when(F.col("c.item_type") == "SINGLE", F.col("bc.ordered_qty"))
@@ -212,7 +217,7 @@ def _build_concessions_df(
             "booking_id",
             "standalone_qty",
             F.lit(0).cast(LongType()).alias("combo_implied_qty"),
-            F.col("bc.line_total").cast(LongType()).alias("concession_revenue"),
+            F.col("line_revenue").alias("concession_revenue"),
         )
 
         combo_part = combo_expanded.select(

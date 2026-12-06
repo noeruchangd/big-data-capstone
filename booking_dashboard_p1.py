@@ -141,8 +141,11 @@ def _enrich_page1_base(
         )
     )
 
+    bookings_df = _read_mysql_ref(spark, config, "bookings").select(
+        "booking_id", "showtime_id"
+    )
     showtimes_df = _read_mysql_ref(spark, config, "showtimes").select(
-        "showtime_id", "movie_id", "auditorium_id", "show_date", "start_time"
+        "showtime_id", "auditorium_id", "show_date", "start_time"
     )
     booking_seats_df = _read_mysql_ref(spark, config, "booking_seats").select(
         "booking_id", "showtime_id", "seat_id"
