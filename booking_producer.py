@@ -21,6 +21,34 @@ BOOKING_TOPIC = os.getenv(
     "booking_events"
 )
 
+# ============================================================
+# SEAT POOL AND CONFLICT INJECTION CONFIGURATION
+# ============================================================
+
+_seat_pool_raw = os.getenv("SEAT_POOL_SIZE", "150")
+try:
+    SEAT_POOL_SIZE = int(_seat_pool_raw)
+except ValueError:
+    raise ValueError(
+        f"SEAT_POOL_SIZE must be a positive integer, got: {_seat_pool_raw!r}"
+    )
+if SEAT_POOL_SIZE <= 0:
+    raise ValueError(
+        f"SEAT_POOL_SIZE must be a positive integer, got: {SEAT_POOL_SIZE}"
+    )
+
+_conflict_rate_raw = os.getenv("CONFLICT_INJECTION_RATE", "0.15")
+try:
+    CONFLICT_INJECTION_RATE = float(_conflict_rate_raw)
+except ValueError:
+    raise ValueError(
+        f"CONFLICT_INJECTION_RATE must be a float in [0.0, 1.0], got: {_conflict_rate_raw!r}"
+    )
+if not (0.0 <= CONFLICT_INJECTION_RATE <= 1.0):
+    raise ValueError(
+        f"CONFLICT_INJECTION_RATE must be in [0.0, 1.0], got: {CONFLICT_INJECTION_RATE}"
+    )
+
 
 # ============================================================
 # CHECK KAFKA AVAILABILITY
@@ -146,6 +174,69 @@ def get_revenue_category(amount: int) -> str:
     return "Low"
 
 
+def _derive_showtime_id(movie_id: str, booking_date: str, booking_hour: int) -> str:
+    """Return a deterministic showtime ID for a given movie, date, and hour.
+
+    Format: ST_{movie_id}_{booking_date_no_dashes}_{booking_hour}
+
+    Example:
+        _derive_showtime_id("MOV_VN2_2026", "2026-01-15", 19)
+        → "ST_MOV_VN2_2026_20260115_19"
+    """
+    date_no_dashes = booking_date.replace("-", "")
+    return f"ST_{movie_id}_{date_no_dashes}_{booking_hour}"
+
+
+def _draw_seat_ids(n_tickets: int, seat_pool_size: int) -> list[int]:
+    """Return a list of distinct seat IDs sampled without replacement.
+
+    Draws ``min(n_tickets, seat_pool_size)`` unique integers from
+    ``[1, seat_pool_size]`` (inclusive on both ends).  When
+    ``n_tickets`` exceeds ``seat_pool_size`` the draw is capped at
+    ``seat_pool_size`` so the pool is never over-drawn.
+    """
+    draw_count = min(n_tickets, seat_pool_size)
+    return random.sample(range(1, seat_pool_size + 1), draw_count)
+
+
+def _maybe_inject_conflict(
+    recent_events: dict,
+    showtime_id: str,
+    seat_pool_size: int,
+    injection_rate: float,
+) -> "dict | None":
+    """Probabilistically return a conflict override dict, or None.
+
+    With probability *injection_rate* the function looks up the most
+    recently emitted event for *showtime_id* in *recent_events* and
+    picks between 1 and all of that event's seat IDs to reuse as
+    overlapping seats.  The returned dict contains only the three
+    fields that must be overridden on the new event::
+
+        {"showtime_id": ..., "seat_ids": [...], "tickets": N}
+
+    Returns ``None`` in every other case:
+    - the random roll does not trigger (probability 1 - injection_rate)
+    - no prior event exists in *recent_events* for *showtime_id*
+    """
+    if random.random() >= injection_rate:
+        return None
+
+    cached = recent_events.get(showtime_id)
+    if cached is None:
+        return None
+
+    cached_seat_ids = cached["seat_ids"]
+    k = random.randint(1, len(cached_seat_ids))
+    overlapping_seats = random.sample(cached_seat_ids, k)
+
+    return {
+        "showtime_id": showtime_id,
+        "seat_ids": overlapping_seats,
+        "tickets": len(overlapping_seats),
+    }
+
+
 # ============================================================
 # START PRODUCER
 # ============================================================
@@ -169,6 +260,10 @@ print("=" * 60)
 # ============================================================
 # CONTINUOUS EVENT GENERATION
 # ============================================================
+
+# Cache of the most recently emitted (non-conflict) event per showtime.
+# Used by _maybe_inject_conflict to pick overlapping seats.
+recent_events: dict[str, dict] = {}
 
 try:
     while True:
@@ -222,6 +317,35 @@ try:
             "booking_hour": booking_hour,
             "revenue_category": revenue_category,
         }
+
+        # --- Seat assignment fields (Requirements 1.1–1.5) ---
+        booking_date_str = booking_time.strftime("%Y-%m-%d")
+        showtime_id = _derive_showtime_id(
+            movie["movie_id"], booking_date_str, booking_hour
+        )
+        seat_ids = _draw_seat_ids(tickets, SEAT_POOL_SIZE)
+        event["showtime_id"] = showtime_id
+        event["seat_ids"] = seat_ids
+
+        # --- Conflict injection (Requirements 2.1–2.5) ---
+        is_conflict = False
+        conflict_override = _maybe_inject_conflict(
+            recent_events, showtime_id, SEAT_POOL_SIZE, CONFLICT_INJECTION_RATE
+        )
+        if conflict_override is not None:
+            is_conflict = True
+            event.update(conflict_override)
+            # tickets count must reflect the override (Requirement 2.3)
+            event["tickets"] = conflict_override["tickets"]
+            print(
+                f"[CONFLICT] booking_id={event['booking_id']} | "
+                f"showtime_id={conflict_override['showtime_id']} | "
+                f"overlapping_seat_ids={conflict_override['seat_ids']}"
+            )
+
+        # Update cache only on non-conflict emissions (Requirement 2.4)
+        if not is_conflict:
+            recent_events[showtime_id] = event
 
         producer.send(BOOKING_TOPIC, value=event)
         producer.flush()
