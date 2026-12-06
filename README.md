@@ -9,5 +9,5 @@ for MySQL setup and local launch instructions.
 ## Tech Stack
 * Ingest: Apache Kafka
 * Processing: Apache Spark
-* Storage: NoSQL via Hadoop
+* Storage: MySQL via Hadoop
 * Deployment: Kubernetes
