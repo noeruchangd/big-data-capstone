@@ -1,0 +1,43 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Validate Movie Job
+#
+# One-off Job that runs `python validate_movies.py` to verify movie data
+# integrity in MySQL after the load-movie Job has completed.
+#
+# Environment variables are injected via envFrom so the script can resolve
+# MYSQL_HOST, MYSQL_PORT, MYSQL_DATABASE, MYSQL_USER (ConfigMap), and
+# MYSQL_PASSWORD (Secret) without hard-coding credentials.
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: validate-movie
+  namespace: cinema
+  labels:
+    app: validate-movie
+    app.kubernetes.io/part-of: cinema-ticketing
+spec:
+  template:
+    metadata:
+      labels:
+        app: validate-movie
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: validate-movie
+          image: cinema-pipeline:v1.0.0
+          command: ["python", "validate_movies.py"]
+          envFrom:
+            # Provides MYSQL_HOST, MYSQL_PORT, MYSQL_DATABASE, MYSQL_USER
+            - configMapRef:
+                name: cinema-config
+            # Provides MYSQL_PASSWORD
+            - secretRef:
+                name: cinema-secrets
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"

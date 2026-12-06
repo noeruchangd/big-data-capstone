@@ -10,3 +10,6 @@ movies.json
 test.py
 booking_logs.txt
 sample.json
+
+# Kubernetes secrets
+k8s/02-secret.yaml

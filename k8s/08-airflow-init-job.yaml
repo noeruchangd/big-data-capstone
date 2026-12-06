@@ -1,0 +1,107 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Airflow Metadata Database PersistentVolumeClaim
+#
+# Stores the SQLite metadata database at /opt/airflow/airflow.db.
+# The Retain reclaim policy ensures the Airflow state (DAG run history,
+# task logs, connections) survives pod deletion or rescheduling.
+# Mounted at /opt/airflow by the airflow-init Job and all Airflow Deployments.
+# ─────────────────────────────────────────────────────────────────────────────
+
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: airflow-db
+  namespace: cinema
+  labels:
+    app.kubernetes.io/part-of: cinema-ticketing
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: retain-storage
+  resources:
+    requests:
+      storage: 1Gi
+
+---
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Airflow Init Job
+#
+# Runs `airflow db migrate` once to initialise (or upgrade) the Airflow
+# SQLite metadata database before the webserver and scheduler Deployments
+# start.  Downstream Deployments use an initContainer that waits for this
+# Job to complete.
+#
+# The Job mounts the same `airflow-db` PVC as the Airflow Deployments so
+# that the database file written here is immediately available to the
+# webserver and scheduler.
+#
+# AIRFLOW__DATABASE__SQL_ALCHEMY_CONN (from cinema-config) points to
+# sqlite:////opt/airflow/airflow.db, which resolves to the mounted PVC.
+# ─────────────────────────────────────────────────────────────────────────────
+
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: airflow-init
+  namespace: cinema
+  labels:
+    app: airflow-init
+    app.kubernetes.io/part-of: cinema-ticketing
+spec:
+  # Allow up to 3 retries in case of transient startup failures
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app: airflow-init
+    spec:
+      restartPolicy: OnFailure
+
+      initContainers:
+        # Ensure the PVC mount is writable before attempting db migrate.
+        # This guards against volume provisioning delays on first boot.
+        - name: wait-for-volume
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - |
+              echo "Verifying /opt/airflow is writable ..."
+              until touch /opt/airflow/.probe 2>/dev/null; do
+                echo "/opt/airflow not writable yet — retrying in 2 s"
+                sleep 2
+              done
+              rm -f /opt/airflow/.probe
+              echo "/opt/airflow is ready."
+          volumeMounts:
+            - name: airflow-db
+              mountPath: /opt/airflow
+
+      containers:
+        - name: airflow-init
+          image: apache/airflow:3.0.6
+          command: ["airflow", "db", "migrate"]
+
+          # Inject all AIRFLOW__* keys and remaining config from the ConfigMap.
+          # No credential values appear inline.
+          envFrom:
+            - configMapRef:
+                name: cinema-config
+
+          volumeMounts:
+            - name: airflow-db
+              mountPath: /opt/airflow
+
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+
+      volumes:
+        - name: airflow-db
+          persistentVolumeClaim:
+            claimName: airflow-db

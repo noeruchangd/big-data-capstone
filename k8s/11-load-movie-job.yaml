@@ -1,0 +1,45 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Load Movie Job
+#
+# One-off Job that runs `python load_movie.py` to fetch movies from the TMDB
+# API and upsert them into MySQL.
+#
+# Environment variables are injected via envFrom so the script can resolve
+# MYSQL_HOST, MYSQL_PORT, MYSQL_DATABASE, MYSQL_USER (ConfigMap), and
+# MYSQL_PASSWORD + TMDB_API_KEY (Secret) without hard-coding credentials.
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: load-movie
+  namespace: cinema
+  labels:
+    app: load-movie
+    app.kubernetes.io/part-of: cinema-ticketing
+spec:
+  # Allow up to 3 automatic retries on transient failures
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app: load-movie
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: load-movie
+          image: cinema-pipeline:v1.0.0
+          command: ["python", "load_movie.py"]
+          envFrom:
+            # Provides MYSQL_HOST, MYSQL_PORT, MYSQL_DATABASE, MYSQL_USER
+            - configMapRef:
+                name: cinema-config
+            # Provides MYSQL_PASSWORD and TMDB_API_KEY
+            - secretRef:
+                name: cinema-secrets
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"

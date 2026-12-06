@@ -1,0 +1,125 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Spark Streaming PersistentVolumeClaim
+#
+# Provides local fallback checkpoint storage when HDFS is unavailable.
+# The Stream pod mounts this PVC at /opt/spark-checkpoints.
+# The Retain reclaim policy ensures checkpoint data survives pod deletion
+# or rescheduling.
+# ─────────────────────────────────────────────────────────────────────────────
+
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: spark-checkpoints
+  namespace: cinema
+  labels:
+    app.kubernetes.io/part-of: cinema-ticketing
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: retain-storage
+  resources:
+    requests:
+      storage: 5Gi
+
+---
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Spark Structured Streaming Deployment
+#
+# Runs booking_stream.py (PySpark structured streaming) as a single long-lived
+# pod.  The pod consumes booking_events from Kafka, writes enriched data to
+# HDFS (or the local PVC fallback), and updates MySQL dashboard tables.
+#
+# STREAM_CHECKPOINT_PATH is overridden to /opt/spark-checkpoints so the stream
+# can resume from the mounted PVC when HDFS is not configured.  If HDFS is
+# available, update the HDFS_URI and STREAM_CHECKPOINT_PATH keys in
+# 01-configmap.yaml instead and remove the override env entry below.
+#
+# All credentials are sourced from cinema-secrets — none appear inline.
+# ─────────────────────────────────────────────────────────────────────────────
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: booking-stream
+  namespace: cinema
+  labels:
+    app: booking-stream
+    app.kubernetes.io/part-of: cinema-ticketing
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: booking-stream
+  template:
+    metadata:
+      labels:
+        app: booking-stream
+    spec:
+      containers:
+        - name: booking-stream
+          image: cinema-pipeline:v1.0.0
+          command: ["python", "booking_stream.py"]
+
+          # Inject all non-sensitive config and credentials .
+          envFrom:
+            - configMapRef:
+                name: cinema-config
+            - secretRef:
+                name: cinema-secrets
+
+          # Override STREAM_CHECKPOINT_PATH to the mounted PVC path so the
+          # stream can checkpoint locally when HDFS is unavailable.
+          # This env entry shadows the ConfigMap value; remove it once HDFS
+          # is correctly configured in 01-configmap.yaml.
+          env:
+            - name: STREAM_CHECKPOINT_PATH
+              value: "/opt/spark-checkpoints"
+
+          volumeMounts:
+            - name: spark-checkpoints
+              mountPath: /opt/spark-checkpoints
+
+          # Readiness probe — stream pod depends on Kafka being reachable before
+          # it starts the structured streaming query.
+          readinessProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - "import socket; socket.setdefaulttimeout(5); socket.create_connection(('kafka.cinema.svc.cluster.local', 9092))"
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 6
+            failureThreshold: 3
+
+          # Liveness probe — restarts the container if the stream process loses
+          # Kafka connectivity.
+          livenessProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - "import socket; socket.setdefaulttimeout(5); socket.create_connection(('kafka.cinema.svc.cluster.local', 9092))"
+            initialDelaySeconds: 90
+            periodSeconds: 60
+            timeoutSeconds: 6
+            failureThreshold: 3
+
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "1Gi"
+            limits:
+              cpu: "2000m"
+              memory: "2Gi"
+
+      volumes:
+        - name: spark-checkpoints
+          persistentVolumeClaim:
+            claimName: spark-checkpoints
+
+      # Always restart on non-zero exit so the Deployment re-launches the stream
+      # query if it terminates unexpectedly.
+      restartPolicy: Always

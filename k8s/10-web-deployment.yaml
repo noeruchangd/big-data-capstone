@@ -1,0 +1,113 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Web Server Deployment
+#
+# Runs web/server.py on port 8000 as a single long-lived pod.  The pod serves
+# the cinema booking dashboard and JSON API, reads MySQL connection parameters
+# from the ConfigMap and Secret, and connects to the in-cluster mysql Service.
+#
+# web/server.py already wraps every DB call in exception handlers that return
+# HTTP 503 when MySQL is unreachable.  No code change is
+# needed beyond injecting the correct environment variables.
+# ─────────────────────────────────────────────────────────────────────────────
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web-server
+  namespace: cinema
+  labels:
+    app: web-server
+    app.kubernetes.io/part-of: cinema-ticketing
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: web-server
+  template:
+    metadata:
+      labels:
+        app: web-server
+    spec:
+      containers:
+        - name: web-server
+          image: cinema-web:v1.0.0
+
+          # Inject all non-sensitive config and credentials.
+          # MYSQL_HOST, MYSQL_PORT, MYSQL_DATABASE come from the ConfigMap;
+          # MYSQL_USER and MYSQL_PASSWORD come from the Secret.
+          envFrom:
+            - configMapRef:
+                name: cinema-config
+            - secretRef:
+                name: cinema-secrets
+
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+
+          # Readiness probe — only mark the pod ready once /api/state returns
+          # HTTP 200, confirming MySQL connectivity and schema availability.
+          readinessProbe:
+            httpGet:
+              path: /api/state
+              port: 8000
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 6
+            failureThreshold: 3
+
+          # Liveness probe — restart the container if /api/state stops responding,
+          # indicating a hung or deadlocked process.
+          # Higher initialDelaySeconds gives the server time to fully start before
+          # the first liveness check, and a higher failureThreshold avoids
+          # premature restarts during transient MySQL slowdowns.
+          livenessProbe:
+            httpGet:
+              path: /api/state
+              port: 8000
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 6
+            failureThreshold: 5
+
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+
+      # Always restart on non-zero exit so the Deployment re-launches the server
+      # if it terminates unexpectedly.
+      restartPolicy: Always
+
+---
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Web Server Service (NodePort)
+#
+# Exposes the web dashboard outside the Cluster on port 8000.  NodePort 30080
+# provides a stable external port for local clusters (Minikube, kind).  For
+# cloud-managed clusters, change type to LoadBalancer and remove nodePort.
+# ─────────────────────────────────────────────────────────────────────────────
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: web-server
+  namespace: cinema
+  labels:
+    app: web-server
+    app.kubernetes.io/part-of: cinema-ticketing
+spec:
+  type: NodePort
+  selector:
+    app: web-server
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+      nodePort: 30080
+      protocol: TCP

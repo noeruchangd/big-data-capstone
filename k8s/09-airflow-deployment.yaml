@@ -1,0 +1,381 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Airflow DAGs PersistentVolumeClaim
+#
+# Shared volume for DAG files and project scripts.  All three Airflow
+# Deployments (webserver, scheduler, dag-processor) mount this PVC at
+# /opt/airflow/dags so they share the same DAG definitions.
+#
+# ReadWriteMany is preferred so all pods can mount simultaneously; fall back
+# to ReadWriteOnce if the storage provisioner does not support RWX.
+# The Retain reclaim policy prevents DAG files from being deleted when pods
+# are rescheduled.
+# ─────────────────────────────────────────────────────────────────────────────
+
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: airflow-dags
+  namespace: cinema
+  labels:
+    app.kubernetes.io/part-of: cinema-ticketing
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: retain-storage
+  resources:
+    requests:
+      storage: 1Gi
+
+---
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Airflow Webserver Deployment
+#
+# Runs the Airflow API server on port 8080.  Before starting, an initContainer
+# polls until /opt/airflow/airflow.db exists, ensuring the airflow-init Job
+# (08-airflow-init-job.yaml) has completed and migrated the metadata database
+# before the API server attempts to connect.
+#
+# All AIRFLOW__* keys and MySQL credentials are injected via envFrom from the
+# cinema-config ConfigMap and cinema-secrets Secret — no plaintext credentials
+# appear in this manifest (Req 11.1).
+# ─────────────────────────────────────────────────────────────────────────────
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: airflow-webserver
+  namespace: cinema
+  labels:
+    app: airflow-webserver
+    app.kubernetes.io/part-of: cinema-ticketing
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: airflow-webserver
+  template:
+    metadata:
+      labels:
+        app: airflow-webserver
+    spec:
+      initContainers:
+        # Wait for the airflow-init Job to finish writing the SQLite metadata
+        # database before the webserver tries to open it
+        - name: wait-for-db
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - |
+              echo "Waiting for /opt/airflow/airflow.db ..."
+              until [ -f /opt/airflow/airflow.db ]; do
+                echo "airflow.db not found — retrying in 2 s"
+                sleep 2
+              done
+              echo "airflow.db found, proceeding."
+          volumeMounts:
+            - name: airflow-db
+              mountPath: /opt/airflow
+
+      containers:
+        - name: airflow-webserver
+          image: apache/airflow:3.0.6
+          command: ["airflow", "api-server"]
+          ports:
+            - containerPort: 8080
+              protocol: TCP
+
+          # Inject all AIRFLOW__* config keys and MySQL credentials from
+          # cluster objects.  No credential values appear inline.
+          envFrom:
+            - configMapRef:
+                name: cinema-config
+            - secretRef:
+                name: cinema-secrets
+
+          volumeMounts:
+            # SQLite metadata database written by the airflow-init Job.
+            - name: airflow-db
+              mountPath: /opt/airflow
+            # Shared DAG files directory.
+            - name: airflow-dags
+              mountPath: /opt/airflow/dags
+
+          # Readiness probe — the /health endpoint returns 200 once the API
+          # server has connected to the metadata database.
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 6
+
+          # Liveness probe — restarts the container if the API server becomes
+          # unresponsive.
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 60
+            periodSeconds: 20
+            failureThreshold: 3
+
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+
+      volumes:
+        - name: airflow-db
+          persistentVolumeClaim:
+            claimName: airflow-db
+        - name: airflow-dags
+          persistentVolumeClaim:
+            claimName: airflow-dags
+
+      restartPolicy: Always
+
+---
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Airflow Webserver Service
+#
+# Exposes the Airflow API server on port 8080 as a ClusterIP Service so that
+# the scheduler and dag-processor can reach it at
+# airflow-webserver.cinema.svc.cluster.local:8080.
+# ─────────────────────────────────────────────────────────────────────────────
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: airflow-webserver
+  namespace: cinema
+  labels:
+    app: airflow-webserver
+    app.kubernetes.io/part-of: cinema-ticketing
+spec:
+  type: ClusterIP
+  selector:
+    app: airflow-webserver
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      protocol: TCP
+
+---
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Airflow Scheduler Deployment
+#
+# Runs the Airflow scheduler, which reads DAGs from the shared `airflow-dags`
+# PVC, schedules task instances, and reports results to the SQLite metadata
+# database on the `airflow-db` PVC.
+#
+# The same initContainer pattern as the webserver ensures the scheduler does
+# not attempt to connect to the metadata database before the airflow-init Job
+# has completed.
+#
+# AIRFLOW__CORE__EXECUTION_API_SERVER_URL (from cinema-config) points the
+# scheduler to the webserver Service so the two components can communicate.
+# ─────────────────────────────────────────────────────────────────────────────
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: airflow-scheduler
+  namespace: cinema
+  labels:
+    app: airflow-scheduler
+    app.kubernetes.io/part-of: cinema-ticketing
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: airflow-scheduler
+  template:
+    metadata:
+      labels:
+        app: airflow-scheduler
+    spec:
+      initContainers:
+        # Wait for the airflow-init Job to write the SQLite metadata database
+        # before the scheduler tries to open it.
+        - name: wait-for-db
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - |
+              echo "Waiting for /opt/airflow/airflow.db ..."
+              until [ -f /opt/airflow/airflow.db ]; do
+                echo "airflow.db not found — retrying in 2 s"
+                sleep 2
+              done
+              echo "airflow.db found, proceeding."
+          volumeMounts:
+            - name: airflow-db
+              mountPath: /opt/airflow
+
+      containers:
+        - name: airflow-scheduler
+          image: apache/airflow:3.0.6
+          command: ["airflow", "scheduler"]
+
+          # Inject all AIRFLOW__* config keys and MySQL credentials.
+          envFrom:
+            - configMapRef:
+                name: cinema-config
+            - secretRef:
+                name: cinema-secrets
+
+          volumeMounts:
+            - name: airflow-db
+              mountPath: /opt/airflow
+            - name: airflow-dags
+              mountPath: /opt/airflow/dags
+
+          # Readiness probe — verifies the SchedulerJob heartbeat is running
+          # before the pod is considered ready.
+          readinessProbe:
+            exec:
+              command:
+                - airflow
+                - jobs
+                - check
+                - --job-type
+                - SchedulerJob
+                - --hostname
+                - $(hostname)
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 6
+
+          # Liveness probe — restarts the container if the scheduler heartbeat
+          # stops.
+          livenessProbe:
+            exec:
+              command:
+                - airflow
+                - jobs
+                - check
+                - --job-type
+                - SchedulerJob
+                - --hostname
+                - $(hostname)
+            initialDelaySeconds: 60
+            periodSeconds: 20
+            failureThreshold: 3
+
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+
+      volumes:
+        - name: airflow-db
+          persistentVolumeClaim:
+            claimName: airflow-db
+        - name: airflow-dags
+          persistentVolumeClaim:
+            claimName: airflow-dags
+
+      restartPolicy: Always
+
+---
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Airflow DAG Processor Deployment
+#
+# Runs the standalone DAG file processor, which parses and serialises DAG
+# definitions from the shared `airflow-dags` PVC into the metadata database.
+# This component does not interact with MySQL directly, so only the ConfigMap
+# is injected — no credentials are exposed.
+#
+# The dag-processor can start independently without waiting for the metadata
+# database because it only serialises DAG files and tolerates a transiently
+# unavailable database.
+# ─────────────────────────────────────────────────────────────────────────────
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: airflow-dag-processor
+  namespace: cinema
+  labels:
+    app: airflow-dag-processor
+    app.kubernetes.io/part-of: cinema-ticketing
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: airflow-dag-processor
+  template:
+    metadata:
+      labels:
+        app: airflow-dag-processor
+    spec:
+      containers:
+        - name: airflow-dag-processor
+          image: apache/airflow:3.0.6
+          command: ["airflow", "dag-processor"]
+
+          # Only ConfigMap keys are needed for DAG parsing — no credentials
+          # required, minimising credential exposure surface.
+          envFrom:
+            - configMapRef:
+                name: cinema-config
+
+          volumeMounts:
+            - name: airflow-db
+              mountPath: /opt/airflow
+            - name: airflow-dags
+              mountPath: /opt/airflow/dags
+
+          # Readiness probe — a successful `airflow version` confirms the
+          # Airflow runtime is importable and the process has started.
+          readinessProbe:
+            exec:
+              command:
+                - airflow
+                - version
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            failureThreshold: 6
+
+          # Liveness probe — same check; restarts the container if the process
+          # becomes unresponsive.
+          livenessProbe:
+            exec:
+              command:
+                - airflow
+                - version
+            initialDelaySeconds: 40
+            periodSeconds: 20
+            failureThreshold: 3
+
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+
+      volumes:
+        - name: airflow-db
+          persistentVolumeClaim:
+            claimName: airflow-db
+        - name: airflow-dags
+          persistentVolumeClaim:
+            claimName: airflow-dags
+
+      restartPolicy: Always

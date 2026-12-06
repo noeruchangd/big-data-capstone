@@ -1,0 +1,126 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# MySQL StatefulSet, PersistentVolumeClaim, and ClusterIP Service
+#
+# Resources in this file (apply order matters within the file):
+#   1. StorageClass  retain-storage  — reclaimPolicy: Retain
+#   2. StatefulSet   mysql           — single replica, mysql:8.4
+#   3. Service       mysql           — ClusterIP on port 3306
+#
+# The PVC (mysql-data) is declared via volumeClaimTemplates inside the
+# StatefulSet so that Kubernetes names it deterministically:
+#   mysql-data-mysql-0
+# ─────────────────────────────────────────────────────────────────────────────
+
+# 1. StorageClass with Retain reclaim policy
+# Used by the volumeClaimTemplate so the PVC survives pod deletion.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: retain-storage
+  labels:
+    app.kubernetes.io/part-of: cinema-ticketing
+provisioner: kubernetes.io/no-provisioner   # replaced by cluster default if using a managed cluster
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Retain
+
+---
+
+# 2. MySQL StatefulSet
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mysql
+  namespace: cinema
+  labels:
+    app: mysql
+    app.kubernetes.io/part-of: cinema-ticketing
+spec:
+  serviceName: mysql
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mysql
+  template:
+    metadata:
+      labels:
+        app: mysql
+    spec:
+      containers:
+        - name: mysql
+          image: mysql:8.4
+          ports:
+            - name: mysql
+              containerPort: 3306
+          envFrom:
+            - configMapRef:
+                name: cinema-config
+            - secretRef:
+                name: cinema-secrets
+          # MySQL 8.4 requires MYSQL_ROOT_PASSWORD; source it from the Secret's
+          # MYSQL_PASSWORD key so only one password value is stored.
+          env:
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: cinema-secrets
+                  key: MYSQL_PASSWORD
+          volumeMounts:
+            - name: mysql-data
+              mountPath: /var/lib/mysql
+          # Readiness probe — mirrors the Docker Compose healthcheck
+          readinessProbe:
+            exec:
+              command: ["mysqladmin", "ping", "-h", "127.0.0.1"]
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          # Liveness probe — higher thresholds to avoid restarting a slow-starting DB
+          livenessProbe:
+            exec:
+              command: ["mysqladmin", "ping", "-h", "127.0.0.1"]
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+  # volumeClaimTemplates create a PVC per replica; with one replica the PVC is
+  # named mysql-data-mysql-0 and uses the retain-storage StorageClass
+  volumeClaimTemplates:
+    - metadata:
+        name: mysql-data
+        labels:
+          app.kubernetes.io/part-of: cinema-ticketing
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: retain-storage
+        resources:
+          requests:
+            storage: 5Gi
+
+---
+
+# 3. ClusterIP Service — exposes MySQL at mysql.cinema.svc.cluster.local:3306
+apiVersion: v1
+kind: Service
+metadata:
+  name: mysql
+  namespace: cinema
+  labels:
+    app: mysql
+    app.kubernetes.io/part-of: cinema-ticketing
+spec:
+  selector:
+    app: mysql
+  clusterIP: None   # headless within StatefulSet; DNS resolves to pod IP directly
+  ports:
+    - name: mysql
+      port: 3306
+      targetPort: 3306
+      protocol: TCP

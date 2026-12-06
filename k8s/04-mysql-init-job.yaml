@@ -1,0 +1,68 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# MySQL Init Job
+#
+# Runs `python data/init.py` to apply schema.sql and seed.sql against the
+# in-cluster MySQL Service.
+#
+# Ordering guarantee:
+#   An initContainer polls `mysqladmin ping` against mysql.cinema.svc.cluster.local
+#   in a tight loop until MySQL's readiness probe has passed and the Service
+#   responds, only then does the main container execute data/init.py.
+#
+# Idempotency:
+#   data/init.py uses CREATE TABLE IF NOT EXISTS and INSERT … ON DUPLICATE KEY
+#   UPDATE, so re-running the Job against an already-seeded database is safe.
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mysql-init
+  namespace: cinema
+  labels:
+    app: mysql-init
+    app.kubernetes.io/part-of: cinema-ticketing
+spec:
+  # Allow up to 3 retries in case of transient failures 
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app: mysql-init
+    spec:
+      restartPolicy: OnFailure
+      initContainers:
+        # Wait until MySQL is accepting connections before attempting init
+        - name: wait-for-mysql
+          image: mysql:8.4
+          command:
+            - sh
+            - -c
+            - |
+              echo "Waiting for MySQL at mysql.cinema.svc.cluster.local:3306 ..."
+              until mysqladmin ping -h mysql.cinema.svc.cluster.local --silent; do
+                echo "MySQL not ready — retrying in 2 s"
+                sleep 2
+              done
+              echo "MySQL is ready."
+          env:
+            - name: MYSQL_PWD
+              valueFrom:
+                secretKeyRef:
+                  name: cinema-secrets
+                  key: MYSQL_PASSWORD
+      containers:
+        - name: init
+          image: cinema-pipeline:v1.0.0
+          command: ["python", "data/init.py"]
+          envFrom:
+            - configMapRef:
+                name: cinema-config
+            - secretRef:
+                name: cinema-secrets
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"

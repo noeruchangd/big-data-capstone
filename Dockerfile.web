@@ -1,0 +1,13 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Install web dependencies
+COPY web/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copy web server and static assets
+COPY web/server.py .
+COPY web/static/ ./static/
+
+CMD ["python", "server.py"]
