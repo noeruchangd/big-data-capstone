@@ -23,7 +23,6 @@ from pyspark.sql.window import Window
 
 logger = logging.getLogger(__name__)
 
-from booking_analytics import AnalyticsConfig, init_analytics, run_bi_analytics
 from booking_dashboard import DashboardConfig, extract_dashboard_metrics, init_dashboard
 from booking_storing import StoringConfig, init_storing, store_booking_batch
 
@@ -238,9 +237,8 @@ def log_conflict_stats(
 ) -> None:
     """Log per-batch conflict statistics to stdout.
 
-    Always logs one summary line (Requirement 6.1).
-    Logs an additional WARNING line when conflict_rate > threshold (Requirement 6.2).
-    Logs the top-3 showtime_ids by conflict count when at least one conflict exists (Requirement 6.3).
+    Logs an additional WARNING line when conflict_rate > threshold.
+    Logs the top-3 showtime_ids by conflict count when at least one conflict exists.
 
     Args:
         batch_id:    Spark micro-batch identifier.
@@ -250,13 +248,9 @@ def log_conflict_stats(
         by_showtime: List of (showtime_id, conflict_count) tuples sorted descending by count.
         threshold:   Conflict-rate threshold above which a WARNING is emitted (default 0.30).
     """
-    # always log a summary line
     logger.info(
         "Batch %s stats: total=%d  clean=%d  conflicts=%d",
-        batch_id,
-        total,
-        clean,
-        conflicts,
+        batch_id, total, clean, conflicts,
     )
 
     # high-rate warning (guard against zero-total to avoid ZeroDivisionError)
@@ -285,7 +279,6 @@ def build_batch_processor(
     spark: SparkSession,
     storing_cfg: StoringConfig,
     dashboard_cfg: DashboardConfig,
-    analytics_cfg: AnalyticsConfig,
     env_cfg: dict,
 ):
     """Call branches for long-term storing, dashboard data preparation and analytics."""
@@ -340,12 +333,6 @@ def build_batch_processor(
             spark, stored_df, batch_id, dashboard_cfg,
         )
 
-        # Branch 3
-        run_bi_analytics(
-            spark, stored_df, batch_id, analytics_cfg,
-            dashboard_context=dashboard_ctx,
-        )
-
     return process_batch
 
 
@@ -355,14 +342,12 @@ def main() -> None:
 
     storing_cfg = init_storing(spark, StoringConfig.from_env())
     dashboard_cfg = init_dashboard(spark, DashboardConfig.from_env())
-    analytics_cfg = init_analytics(spark, AnalyticsConfig.from_env())
 
     parsed_stream_df = create_kafka_stream(spark, env_cfg)
     batch_handler = build_batch_processor(
         spark=spark,
         storing_cfg=storing_cfg,
         dashboard_cfg=dashboard_cfg,
-        analytics_cfg=analytics_cfg,
         env_cfg=env_cfg,
     )
 

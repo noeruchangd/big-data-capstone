@@ -3,9 +3,20 @@ import os
 import random
 import socket
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
+from data.sql_cursor import MySQLDatabase
+from dotenv import load_dotenv
+
+load_dotenv()
 
 from kafka import KafkaProducer
+
+# ============================================================
+# MYSQL CONFIGURATION
+# ============================================================
+
+cursor = MySQLDatabase()
+# Simply use cursor.query()
 
 # ============================================================
 # KAFKA CONFIGURATION
@@ -183,8 +194,9 @@ def _derive_showtime_id(movie_id: str, booking_date: str, booking_hour: int) -> 
         _derive_showtime_id("MOV_VN2_2026", "2026-01-15", 19)
         → "ST_MOV_VN2_2026_20260115_19"
     """
-    date_no_dashes = booking_date.replace("-", "")
-    return f"ST_{movie_id}_{date_no_dashes}_{booking_hour}"
+    # date_no_dashes = booking_date.replace("-", "")
+    # return f"ST_{movie_id}_{date_no_dashes}_{booking_hour}"
+    return random.randint(1, 6)
 
 
 def _draw_seat_ids(n_tickets: int, seat_pool_size: int) -> list[int]:
@@ -300,6 +312,8 @@ try:
         status = random.choice(booking_statuses)
         revenue_category = get_revenue_category(total_amount)
 
+        
+
         event = {
             "booking_id": booking_id,
             "movie_id": movie["movie_id"],
@@ -326,6 +340,8 @@ try:
         seat_ids = _draw_seat_ids(tickets, SEAT_POOL_SIZE)
         event["showtime_id"] = showtime_id
         event["seat_ids"] = seat_ids
+        user_id = random.randint(1, 10)
+        # TODO: event["user_id"]
 
         # --- Conflict injection ---
         is_conflict = False
@@ -346,6 +362,18 @@ try:
         # Update cache only on non-conflict emissions 
         if not is_conflict:
             recent_events[showtime_id] = event
+
+        # DATABASE
+
+        # Handling conflict
+        t_hold_start = datetime.now() - timedelta(minutes=random.randint(1, 4))
+        t_hold_expired = t_hold_start + timedelta(minutes=5)
+        hold_id = cursor.query("INSERT INTO seat_holds(user_id, showtime_id, hold_started_at, expires_at, status) VALUES(%s, %s, %s, %s, %s)",
+                     (user_id, showtime_id, t_hold_start, t_hold_expired, "ACTIVE"), write=True)
+
+        for seat_id in seat_ids:
+            if not cursor.hold_seat(hold_id, showtime_id, seat_id):
+                event["seat_ids"].remove(seat_id)
 
         producer.send(BOOKING_TOPIC, value=event)
         producer.flush()
