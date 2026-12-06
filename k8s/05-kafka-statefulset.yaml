@@ -121,10 +121,10 @@ spec:
           resources:
             requests:
               cpu: "250m"
-              memory: "512Mi"
+              memory: "256Mi"
             limits:
               cpu: "1000m"
-              memory: "1Gi"
+              memory: "512Mi"
 
   # volumeClaimTemplates create a PVC per replica; with one replica the PVC is
   # named kafka-data-kafka-0 and uses the retain-storage StorageClass.

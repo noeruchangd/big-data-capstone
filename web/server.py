@@ -51,6 +51,24 @@ def json_default(value):
     raise TypeError(type(value).__name__)
 
 
+_REQUIRED_ENV_VARS = [
+    "MYSQL_HOST",
+    "MYSQL_PORT",
+    "MYSQL_DATABASE",
+    "MYSQL_USER",
+    "MYSQL_PASSWORD",
+]
+
+
+def _validate_env():
+    missing = [k for k in _REQUIRED_ENV_VARS if not os.environ.get(k)]
+    if missing:
+        raise RuntimeError(f"Missing required environment variables: {', '.join(missing)}")
+
+
+_validate_env()
+
+
 class Store:
     def __init__(self):
         self.query("SELECT movie_id FROM movies LIMIT 1")

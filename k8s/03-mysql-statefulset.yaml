@@ -19,7 +19,7 @@ metadata:
   name: retain-storage
   labels:
     app.kubernetes.io/part-of: cinema-ticketing
-provisioner: kubernetes.io/no-provisioner   # replaced by cluster default if using a managed cluster
+provisioner: rancher.io/local-path
 volumeBindingMode: WaitForFirstConsumer
 reclaimPolicy: Retain
 
@@ -86,10 +86,10 @@ spec:
           resources:
             requests:
               cpu: "250m"
-              memory: "512Mi"
+              memory: "256Mi"
             limits:
               cpu: "1000m"
-              memory: "1Gi"
+              memory: "512Mi"
   # volumeClaimTemplates create a PVC per replica; with one replica the PVC is
   # named mysql-data-mysql-0 and uses the retain-storage StorageClass
   volumeClaimTemplates:
@@ -118,7 +118,7 @@ metadata:
 spec:
   selector:
     app: mysql
-  clusterIP: None   # headless within StatefulSet; DNS resolves to pod IP directly
+  # clusterIP: None   # headless within StatefulSet; DNS resolves to pod IP directly
   ports:
     - name: mysql
       port: 3306

@@ -6,16 +6,22 @@ import mysql.connector
 
 load_dotenv()
 
-required_vars = [
+_REQUIRED_ENV_VARS = [
     "MYSQL_HOST",
     "MYSQL_PORT",
     "MYSQL_DATABASE",
     "MYSQL_USER",
     "MYSQL_PASSWORD",
 ]
-missing = [var for var in required_vars if not os.getenv(var)]
-if missing:
-    raise RuntimeError(f"Missing environment variables: {', '.join(missing)}")
+
+
+def _validate_env():
+    missing = [k for k in _REQUIRED_ENV_VARS if not os.environ.get(k)]
+    if missing:
+        raise RuntimeError(f"Missing required environment variables: {', '.join(missing)}")
+
+
+_validate_env()
 
 
 def split_sql_statements(sql_text: str) -> list[str]:

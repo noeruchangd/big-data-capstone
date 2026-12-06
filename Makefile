@@ -1,28 +1,33 @@
-VERSION ?= v1.0.0
-REGISTRY ?= 
-PIPELINE_IMAGE := cinema-pipeline:$(VERSION)
-WEB_IMAGE := cinema-web:$(VERSION)
+# Makefile — Cinema Ticketing & Attendance Tracking
+#
+# Usage:
+#   make build                        # build both images at v1.0.0
+#   make build VERSION=v1.1.0         # build with a specific version tag
+#   make push  REGISTRY=myrepo/       # push to a registry (trailing slash required)
+#   make apply                        # kubectl apply -f k8s/
+#   make delete                       # kubectl delete -f k8s/
+#
+# Variables:
+#   VERSION   — image tag to use (default: v1.0.0)
+#   REGISTRY  — registry prefix, e.g. "docker.io/myuser/" (default: empty = local)
 
-# If REGISTRY is set, prefix images with it (e.g. REGISTRY=myrepo/)
-ifdef REGISTRY
-	PIPELINE_TAG := $(REGISTRY)$(PIPELINE_IMAGE)
-	WEB_TAG := $(REGISTRY)$(WEB_IMAGE)
-else
-	PIPELINE_TAG := $(PIPELINE_IMAGE)
-	WEB_TAG := $(WEB_IMAGE)
-endif
+VERSION  ?= v1.0.0
+REGISTRY ?=
 
-.PHONY: build push apply delete
+PIPELINE_IMAGE := $(REGISTRY)cinema-pipeline:$(VERSION)
+WEB_IMAGE      := $(REGISTRY)cinema-web:$(VERSION)
 
-## build: build both cinema-pipeline and cinema-web images
+.PHONY: build push apply delete help
+
+## build: build cinema-pipeline and cinema-web images
 build:
-	docker build -t $(PIPELINE_TAG) -f Dockerfile .
-	docker build -t $(WEB_TAG) -f Dockerfile.web .
+	docker build -t $(PIPELINE_IMAGE) .
+	docker build -t $(WEB_IMAGE) -f Dockerfile.web .
 
-## push: push both images to the registry (requires REGISTRY to be set)
-push:
-	docker push $(PIPELINE_TAG)
-	docker push $(WEB_TAG)
+## push: push both images to the registry (depends on build)
+push: build
+	docker push $(PIPELINE_IMAGE)
+	docker push $(WEB_IMAGE)
 
 ## apply: apply all Kubernetes manifests in k8s/
 apply:

@@ -1,4 +1,16 @@
+FROM eclipse-temurin:21-jre AS jre
 FROM python:3.11-slim
+
+# Copy Java 21 directly (skips apt-get completely)
+ENV JAVA_HOME=/opt/java/openjdk
+ENV PATH="${JAVA_HOME}/bin:${PATH}"
+COPY --from=jre /opt/java/openjdk $JAVA_HOME
+
+# Install procps (required by Spark scripts like spark-submit / ps)
+RUN echo 'Acquire::ForceIPv4 "true";' > /etc/apt/apt.conf.d/99force-ipv4 \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends procps \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 

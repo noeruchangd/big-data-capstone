@@ -10,6 +10,24 @@ import pandas as pd
 
 load_dotenv()
 
+_REQUIRED_ENV_VARS = [
+    "KAFKA_BOOTSTRAP_SERVERS",
+    "MYSQL_HOST",
+    "MYSQL_PORT",
+    "MYSQL_DATABASE",
+    "MYSQL_USER",
+    "MYSQL_PASSWORD",
+]
+
+
+def _validate_env():
+    missing = [k for k in _REQUIRED_ENV_VARS if not os.environ.get(k)]
+    if missing:
+        raise RuntimeError(f"Missing required environment variables: {', '.join(missing)}")
+
+
+_validate_env()
+
 from kafka import KafkaProducer
 
 # ============================================================

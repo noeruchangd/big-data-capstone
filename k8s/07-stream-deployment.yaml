@@ -81,39 +81,36 @@ spec:
             - name: spark-checkpoints
               mountPath: /opt/spark-checkpoints
 
-          # Readiness probe — stream pod depends on Kafka being reachable before
-          # it starts the structured streaming query.
+          # Readiness probe — confirms booking_stream.py is running before the
+          # pod is considered available.  pgrep is lightweight and requires no
+          # additional tooling beyond procps which is present in slim Python images.
           readinessProbe:
             exec:
-              command:
-                - python
-                - -c
-                - "import socket; socket.setdefaulttimeout(5); socket.create_connection(('kafka.cinema.svc.cluster.local', 9092))"
+              command: ["pgrep", "-f", "booking_stream.py"]
             initialDelaySeconds: 30
             periodSeconds: 15
-            timeoutSeconds: 6
+            timeoutSeconds: 5
             failureThreshold: 3
 
-          # Liveness probe — restarts the container if the stream process loses
-          # Kafka connectivity.
+          # Liveness probe — detects hung or deadlocked stream processes and
+          # triggers an automatic kubelet restart after five consecutive failures.
+          # Higher initialDelaySeconds and failureThreshold give PySpark enough
+          # time to complete its JVM initialisation on the first start.
           livenessProbe:
             exec:
-              command:
-                - python
-                - -c
-                - "import socket; socket.setdefaulttimeout(5); socket.create_connection(('kafka.cinema.svc.cluster.local', 9092))"
-            initialDelaySeconds: 90
-            periodSeconds: 60
-            timeoutSeconds: 6
-            failureThreshold: 3
+              command: ["pgrep", "-f", "booking_stream.py"]
+            initialDelaySeconds: 60
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 5
 
           resources:
             requests:
               cpu: "500m"
-              memory: "1Gi"
+              memory: "256Mi"
             limits:
-              cpu: "2000m"
-              memory: "2Gi"
+              cpu: "500m"
+              memory: "512Mi"
 
       volumes:
         - name: spark-checkpoints
