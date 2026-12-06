@@ -38,7 +38,42 @@
       <footer class="footer"><span><span class="mini-brand">frame.</span> A better view of your cinema.</span><span id="footer-source">Cinema Ticketing & Attendance Tracking</span></footer>
     </main>
   </div>
-  <dialog id="booking-dialog" aria-labelledby="booking-dialog-title"><div class="dialog-header"><div><div class="eyebrow">LET’S SET THE SCENE</div><h2 id="booking-dialog-title">New booking</h2></div><button class="icon-button" data-close aria-label="Close booking dialog"><span data-icon="close"></span></button></div><form id="booking-form"><label>Movie<select name="movie_id" id="booking-movie" required></select></label><div class="form-grid"><label>City<select name="city" id="booking-city" required></select></label><label>Cinema<select name="theater" id="booking-theater" required></select></label></div><div class="form-grid"><label>Tickets<input name="tickets" type="number" min="1" max="8" value="1" required></label><label>Price per ticket<select name="ticket_price" id="booking-price" required></select></label></div><div class="form-grid"><label>Concessions (VND)<input name="concession_amount" type="number" min="0" max="1000000000" step="1" value="0" required></label><label>Discount (VND)<input name="discount_amount" type="number" min="0" max="1000000000" step="1" value="0" required></label></div><p class="form-note">Record tickets for a movie and cinema. This does not assign seats or a screening time. Check in the whole booking when your guests arrive.</p><div class="booking-total"><span>Total amount</span><strong id="booking-total">0 ₫</strong></div><p id="booking-error" class="form-error" role="alert" hidden></p><div class="dialog-footer"><button type="button" class="button secondary" data-close>Go back</button><button type="submit" class="button primary" id="booking-submit">Confirm booking</button></div></form></dialog>
+  <dialog id="booking-dialog" class="seat-booking-dialog" aria-labelledby="booking-dialog-title">
+    <div class="dialog-header"><div><div class="eyebrow">FIND YOUR PLACE IN THE STORY</div><h2 id="booking-dialog-title">Book your seats</h2></div><button class="icon-button" data-close aria-label="Close booking dialog"><span data-icon="close"></span></button></div>
+    <form id="booking-form">
+      <fieldset id="booking-fields">
+        <div class="form-grid">
+          <label>Movie<select id="booking-movie" required></select></label>
+          <label>Guest<select id="booking-customer" required></select></label>
+        </div>
+        <div class="form-grid">
+          <label>City<select id="booking-city" required></select></label>
+          <label>Cinema<select id="booking-theater" required></select></label>
+        </div>
+        <label>Showtime<select id="booking-showtime" required></select></label>
+        <div class="booking-seats-layout">
+          <section class="seat-picker" aria-label="Select seats">
+            <div class="seat-heading"><h3>Choose your seats</h3><button type="button" class="icon-button" id="refresh-seats" aria-label="Refresh seat availability"><span data-icon="refresh"></span></button></div>
+            <div class="seat-legend"><span><i class="seat-key standard"></i>Standard</span><span><i class="seat-key vip"></i>VIP</span><span><i class="seat-key couple"></i>Couple</span><span><i class="seat-key selected"></i>Selected</span><span><i class="seat-key booked"></i>Booked</span><span><i class="seat-key held"></i>Held</span></div>
+            <div class="cinema-screen">SCREEN</div>
+            <div id="seat-map" class="seat-map" role="group" aria-label="Auditorium seating plan" aria-busy="false"></div>
+            <p id="seat-message" class="seat-message" role="status"></p>
+            <p class="form-note">Choose up to 8 seats. Seats are secured when you confirm. Each Couple seat admits one guest, as configured by the cinema.</p>
+          </section>
+          <section class="seat-order" aria-label="Booking summary">
+            <h3>Your seats <span id="seat-count">0 / 8</span></h3>
+            <div id="selected-seats" class="selected-seats" aria-live="polite">Select seats from the plan.</div>
+            <div class="ticket-subtotal"><span>Ticket subtotal</span><strong id="seat-subtotal">0 ₫</strong></div>
+            <label>Concessions (VND)<input name="concession_amount" type="number" min="0" max="1000000000" step="1" value="0" required></label>
+            <label>Discount (VND)<input name="discount_amount" type="number" min="0" max="1000000000" step="1" value="0" required></label>
+            <div class="booking-total"><span>Total amount</span><strong id="booking-total">0 ₫</strong></div>
+          </section>
+        </div>
+      </fieldset>
+      <p id="booking-error" class="form-error" role="alert" hidden></p>
+      <div class="dialog-footer"><button type="button" class="button secondary" data-close>Go back</button><button type="submit" class="button primary" id="booking-submit" disabled>Confirm seats</button></div>
+    </form>
+  </dialog>
   <dialog id="detail-dialog" aria-labelledby="detail-title"></dialog>
   <dialog id="confirm-dialog" aria-labelledby="confirm-title"><div class="dialog-header"><div><div class="eyebrow">BOOKING UPDATE</div><h2 id="confirm-title">Cancel this booking?</h2></div></div><p class="confirm-copy">The tickets will be marked as cancelled and removed from ticket and revenue totals. This action cannot be undone here.</p><p id="confirm-error" class="form-error" role="alert" hidden></p><div class="dialog-footer"><button class="button secondary" data-close>Keep booking</button><button class="button danger" id="confirm-cancel">Cancel booking</button></div></dialog>
   <div id="toast" class="toast" role="status" hidden></div>

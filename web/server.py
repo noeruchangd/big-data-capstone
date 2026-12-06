@@ -8,7 +8,7 @@ import json
 import logging
 import os
 from pathlib import Path
-import threading
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,6 +20,10 @@ PROJECT = ROOT.parent
 
 
 class ValidationError(Exception):
+    pass
+
+
+class ConflictError(ValidationError):
     pass
 
 
@@ -49,11 +53,10 @@ def json_default(value):
 
 class Store:
     def __init__(self):
-        self.lock = threading.Lock()
         self.query("SELECT movie_id FROM movies LIMIT 1")
         self.query("SELECT concession_amount, discount_amount FROM booking_analytics LIMIT 1")
         self.locations()
-        self.ticket_prices()
+        self.showtimes()
         self.query("""CREATE TABLE IF NOT EXISTS attendance (
             booking_id VARCHAR(50) PRIMARY KEY,
             checked_in_at DATETIME(6) NOT NULL
@@ -75,7 +78,10 @@ class Store:
             charset="utf8mb4", collation="utf8mb4_unicode_ci",
         )
 
-    def query(self, sql, params=(), write=False):
+    def query(self, sql, params=(), write=False, cursor=None):
+        if cursor is not None:
+            cursor.execute(sql, params)
+            return cursor.rowcount if write else cursor.fetchall()
         conn = self.connection()
         cursor = None
         try:
@@ -90,6 +96,23 @@ class Store:
                 cursor.close()
             conn.close()
 
+    @contextmanager
+    def transaction(self):
+        conn = self.connection()
+        cursor = None
+        try:
+            conn.start_transaction(isolation_level="READ COMMITTED")
+            cursor = conn.cursor(dictionary=True)
+            yield cursor
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            if cursor is not None:
+                cursor.close()
+            conn.close()
+
     @staticmethod
     def revenue_category(amount):
         return "Low" if amount < 200000 else "Medium" if amount < 500000 else "High"
@@ -99,14 +122,73 @@ class Store:
             FROM theaters t JOIN cities c ON c.city_id=t.city_id
             WHERE t.is_active=TRUE ORDER BY c.city_name, t.name""")
 
-    def ticket_prices(self):
-        rows = self.query("""SELECT base_ticket_price AS price FROM showtimes
-            WHERE status IN ('SELLING', 'SCHEDULED')
-            UNION SELECT base_ticket_price+vip_surcharge FROM showtimes
-            WHERE status IN ('SELLING', 'SCHEDULED')
-            UNION SELECT base_ticket_price+couple_surcharge FROM showtimes
-            WHERE status IN ('SELLING', 'SCHEDULED') ORDER BY price""")
-        return [int(row["price"]) for row in rows]
+    def showtimes(self):
+        return self.query("""SELECT st.showtime_id, st.movie_id, st.show_date,
+            CAST(st.start_time AS CHAR) AS start_time, st.status,
+            st.base_ticket_price, st.vip_surcharge, st.couple_surcharge,
+            a.name AS auditorium, a.screen_format, c.city_name AS city, t.name AS theater
+            FROM showtimes st JOIN movies m ON m.movie_id=st.movie_id
+            JOIN auditoriums a ON a.auditorium_id=st.auditorium_id
+            JOIN theaters t ON t.theater_id=a.theater_id JOIN cities c ON c.city_id=t.city_id
+            WHERE m.status='NOW_SHOWING' AND t.is_active=TRUE
+              AND st.status IN ('SELLING','SCHEDULED','SOLD_OUT')
+            ORDER BY st.show_date, st.start_time, st.showtime_id""")
+
+    @staticmethod
+    def positive_id(value, label):
+        if type(value) is not int or value <= 0:
+            raise ValidationError(f"Choose a valid {label}.")
+        return value
+
+    def seating(self, showtime_id, cursor=None):
+        self.positive_id(showtime_id, "showtime")
+        rows = self.query("""SELECT st.*, CAST(st.start_time AS CHAR) AS start_time,
+            CAST(st.end_time AS CHAR) AS end_time, m.title AS movie_name, m.status AS movie_status,
+            a.name AS auditorium, a.screen_format, t.name AS theater, t.is_active AS theater_active,
+            c.city_name AS city FROM showtimes st JOIN movies m ON m.movie_id=st.movie_id
+            JOIN auditoriums a ON a.auditorium_id=st.auditorium_id
+            JOIN theaters t ON t.theater_id=a.theater_id JOIN cities c ON c.city_id=t.city_id
+            WHERE st.showtime_id=%s""", (showtime_id,), cursor=cursor)
+        if not rows:
+            raise ValidationError("Showtime not found.")
+        showtime = rows[0]
+        seats = self.query("""SELECT s.seat_id, s.row_label, s.seat_number, s.seat_type,
+            CASE s.seat_type WHEN 'VIP' THEN %s+%s WHEN 'COUPLE' THEN %s+%s ELSE %s END AS price,
+            CASE WHEN s.is_active=FALSE THEN 'UNAVAILABLE'
+              WHEN EXISTS (SELECT 1 FROM booking_seats bs JOIN bookings b ON b.booking_id=bs.booking_id
+                WHERE bs.showtime_id=%s AND bs.seat_id=s.seat_id
+                AND b.booking_status IN ('CONFIRMED','PENDING_PAYMENT')) THEN 'BOOKED'
+              WHEN EXISTS (SELECT 1 FROM seat_hold_items i JOIN seat_holds h ON h.hold_id=i.hold_id
+                WHERE i.showtime_id=%s AND i.seat_id=s.seat_id AND h.status='ACTIVE'
+                AND h.expires_at>CURRENT_TIMESTAMP) THEN 'HELD' ELSE 'AVAILABLE' END AS availability
+            FROM seats s WHERE s.auditorium_id=%s ORDER BY s.row_label, s.seat_number""",
+            (showtime["base_ticket_price"], showtime["vip_surcharge"], showtime["base_ticket_price"],
+             showtime["couple_surcharge"], showtime["base_ticket_price"], showtime_id, showtime_id,
+             showtime["auditorium_id"]), cursor=cursor)
+        return dict(showtime=showtime, seats=seats)
+
+    def attach_seating(self, rows, cursor=None):
+        for row in rows:
+            row["seats"] = []
+        for offset in range(0, len(rows), 400):
+            batch = rows[offset:offset+400]
+            ids = [r["booking_id"] for r in batch]
+            marks = ",".join("%s" for _ in ids)
+            details = self.query(f"""SELECT b.booking_id, b.showtime_id, b.ticket_subtotal,
+                u.full_name AS customer_name, st.show_date, CAST(st.start_time AS CHAR) AS start_time,
+                a.name AS auditorium, a.screen_format FROM bookings b JOIN users u ON u.user_id=b.user_id
+                JOIN showtimes st ON st.showtime_id=b.showtime_id
+                JOIN auditoriums a ON a.auditorium_id=st.auditorium_id
+                WHERE b.booking_id IN ({marks})""", ids, cursor=cursor)
+            by_id = {r["booking_id"]: r for r in batch}
+            for detail in details:
+                by_id[detail["booking_id"]].update(detail)
+            seats = self.query(f"""SELECT bs.booking_id, s.row_label, s.seat_number, s.seat_type,
+                bs.seat_price AS price FROM booking_seats bs JOIN seats s ON s.seat_id=bs.seat_id
+                WHERE bs.booking_id IN ({marks}) ORDER BY s.row_label, s.seat_number""", ids, cursor=cursor)
+            for seat in seats:
+                by_id[seat["booking_id"]]["seats"].append(seat)
+        return rows
 
     def filters(self, params):
         period = params.get("period", ["today"])[0]
@@ -137,6 +219,7 @@ class Store:
         rows = self.query(f"""SELECT b.*, a.checked_in_at FROM booking_analytics b
             LEFT JOIN attendance a ON a.booking_id=b.booking_id WHERE {where}
             ORDER BY b.booking_time DESC, b.booking_id DESC LIMIT 200""", values)
+        self.attach_seating(rows)
         daily = self.query(f"""SELECT booking_date AS day,
             SUM(CASE WHEN booking_status='CONFIRMED' THEN tickets ELSE 0 END) AS tickets,
             SUM(CASE WHEN booking_status='CONFIRMED' THEN total_amount ELSE 0 END) AS revenue
@@ -150,39 +233,78 @@ class Store:
         locations = self.locations()
         return dict(stats=stats, bookings=rows, daily=daily, hourly=hourly, popular=popular,
                     cities=cities, city_options=sorted({r["city"] for r in locations + options}),
-                    locations=locations, ticket_prices=self.ticket_prices(),
+                    locations=locations, showtimes=self.showtimes(),
+                    customers=self.query("SELECT user_id, full_name, membership_tier FROM users ORDER BY full_name"),
                     movies=self.query("SELECT * FROM movies ORDER BY title"),
                     updated_at=datetime.now().isoformat(),
                     recent_limit=200)
 
     def create_booking(self, data):
-        movie_id, city, theater = (str(data.get(k, "")) for k in ("movie_id", "city", "theater"))
-        if not any(r["city"] == city and r["theater"] == theater for r in self.locations()):
-            raise ValidationError("Choose a city and cinema from the list.")
-        tickets, price = data.get("tickets"), data.get("ticket_price")
-        if type(tickets) is not int or not 1 <= tickets <= 8:
-            raise ValidationError("Choose between 1 and 8 tickets.")
-        if type(price) is not int or price not in self.ticket_prices():
-            raise ValidationError("Choose a valid ticket price.")
-        concessions = data.get("concession_amount", 0)
-        discount = data.get("discount_amount", 0)
-        if any(type(value) is not int or not 0 <= value <= 1000000000 for value in (concessions, discount)):
+        showtime_id = self.positive_id(data.get("showtime_id"), "showtime")
+        user_id = self.positive_id(data.get("user_id"), "guest")
+        seat_ids = data.get("seat_ids")
+        if not isinstance(seat_ids, list) or not 1 <= len(seat_ids) <= 8:
+            raise ValidationError("Select between 1 and 8 seats.")
+        if any(type(i) is not int or i <= 0 for i in seat_ids) or len(set(seat_ids)) != len(seat_ids):
+            raise ValidationError("Select distinct seats from the seating plan.")
+        concessions, discount = data.get("concession_amount", 0), data.get("discount_amount", 0)
+        if any(type(v) is not int or not 0 <= v <= 1000000000 for v in (concessions, discount)):
             raise ValidationError("Concessions and discount must be non-negative whole VND amounts up to 1,000,000,000.")
-        movie = self.query("SELECT movie_id, title FROM movies WHERE movie_id = %s AND status='NOW_SHOWING'", (movie_id,))
-        if not movie:
-            raise ValidationError("This movie is no longer available. Refresh and try again.")
-        now, booking_id = datetime.now(), "WEB-" + uuid4().hex[:12].upper()
-        gross = tickets * price + concessions
-        if discount > gross:
-            raise ValidationError("Discount cannot exceed the ticket and concession total.")
-        total = gross - discount
-        self.query("""INSERT INTO booking_analytics (booking_id, movie_id, movie_name, city, theater,
-            tickets, ticket_price, concession_amount, discount_amount, total_amount,
-            booking_status, booking_time, booking_date, booking_hour, revenue_category)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""", (
-            booking_id, movie_id, movie[0]["title"], city, theater, tickets, price, concessions, discount, total,
-            "CONFIRMED", now, now.date(), now.hour,
-            self.revenue_category(total)), write=True)
+        booking_id = "WEB-" + uuid4().hex[:12].upper()
+        try:
+            with self.transaction() as cur:
+                # Every website reservation/cancellation locks the showtime first.
+                # Unique (showtime_id, seat_id) also protects against other writers.
+                locked = self.query("SELECT showtime_id FROM showtimes WHERE showtime_id=%s FOR UPDATE",
+                                    (showtime_id,), cursor=cur)
+                if not locked:
+                    raise ValidationError("Showtime not found.")
+                self.query("SELECT seat_id FROM seats WHERE auditorium_id=(SELECT auditorium_id FROM showtimes WHERE showtime_id=%s) ORDER BY seat_id FOR UPDATE",
+                           (showtime_id,), cursor=cur)
+                plan = self.seating(showtime_id, cursor=cur)
+                show = plan["showtime"]
+                if show["status"] not in ("SELLING", "SCHEDULED") or show["movie_status"] != "NOW_SHOWING" or not show["theater_active"]:
+                    raise ConflictError("This showtime is no longer accepting bookings.")
+                if not self.query("SELECT user_id FROM users WHERE user_id=%s", (user_id,), cursor=cur):
+                    raise ValidationError("Guest not found. Choose an existing guest.")
+                available = {s["seat_id"]: s for s in plan["seats"]}
+                if any(i not in available for i in seat_ids):
+                    raise ValidationError("Selected seats do not belong to this auditorium.")
+                if any(available[i]["availability"] != "AVAILABLE" for i in seat_ids):
+                    raise ConflictError("One or more selected seats are no longer available. Refresh the seating plan and choose again.")
+                selected = [available[i] for i in seat_ids]
+                subtotal = sum(int(s["price"]) for s in selected)
+                if discount > subtotal + concessions:
+                    raise ValidationError("Discount cannot exceed the ticket and concession total.")
+                total, now = subtotal + concessions - discount, datetime.now()
+                # Expired/released holds and cancelled bookings must relinquish
+                # their unique seat keys before the seats can be booked again.
+                self.query("UPDATE seat_holds SET status='EXPIRED' WHERE showtime_id=%s AND status='ACTIVE' AND expires_at<=CURRENT_TIMESTAMP",
+                           (showtime_id,), write=True, cursor=cur)
+                self.query("DELETE FROM seat_hold_items WHERE showtime_id=%s AND hold_id IN (SELECT hold_id FROM seat_holds WHERE status<>'ACTIVE')",
+                           (showtime_id,), write=True, cursor=cur)
+                self.query("DELETE FROM booking_seats WHERE showtime_id=%s AND booking_id IN (SELECT booking_id FROM bookings WHERE booking_status IN ('CANCELLED','EXPIRED'))",
+                           (showtime_id,), write=True, cursor=cur)
+                self.query("""INSERT INTO bookings (booking_id, user_id, showtime_id, ticket_subtotal,
+                    concession_subtotal, discount_amount, total_amount, booking_status, booked_at, confirmed_at)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,'CONFIRMED',%s,%s)""",
+                    (booking_id, user_id, showtime_id, subtotal, concessions, discount, total, now, now), write=True, cursor=cur)
+                for seat in selected:
+                    self.query("INSERT INTO booking_seats (booking_id, showtime_id, seat_id, seat_price) VALUES (%s,%s,%s,%s)",
+                               (booking_id, showtime_id, seat["seat_id"], seat["price"]), write=True, cursor=cur)
+                # Analytics has one unit-price column; individual seat prices and
+                # the exact ticket subtotal remain in the transactional tables.
+                self.query("""INSERT INTO booking_analytics (booking_id, movie_id, movie_name, city, theater,
+                    tickets, ticket_price, concession_amount, discount_amount, total_amount,
+                    booking_status, booking_time, booking_date, booking_hour, revenue_category)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'CONFIRMED',%s,%s,%s,%s)""",
+                    (booking_id, show["movie_id"], show["movie_name"], show["city"], show["theater"],
+                     len(selected), round(subtotal / len(selected)), concessions, discount, total,
+                     now, now.date(), now.hour, self.revenue_category(total)), write=True, cursor=cur)
+        except Exception as exc:
+            if getattr(exc, "errno", None) in (1062, 1205, 1213):
+                raise ConflictError("The seats changed while confirming. Refresh the seating plan and try again.") from exc
+            raise
         return self.get_booking(booking_id)
 
     def get_booking(self, booking_id):
@@ -190,34 +312,50 @@ class Store:
             LEFT JOIN attendance a ON a.booking_id=b.booking_id WHERE b.booking_id = %s""", (booking_id,))
         if not rows:
             raise ValidationError("Booking not found. Check the booking ID.")
-        return rows[0]
+        return self.attach_seating(rows)[0]
 
     def mutate_booking(self, booking_id, action):
-        with self.lock:
-            row = self.get_booking(booking_id)
+        if action not in ("check-in", "cancel"):
+            raise ValidationError("Unknown booking action.")
+        details = self.get_booking(booking_id)
+        with self.transaction() as cur:
+            if details.get("showtime_id"):
+                self.query("SELECT showtime_id FROM showtimes WHERE showtime_id=%s FOR UPDATE",
+                           (details["showtime_id"],), cursor=cur)
+            rows = self.query("SELECT booking_status FROM booking_analytics WHERE booking_id=%s FOR UPDATE",
+                              (booking_id,), cursor=cur)
+            attendance = self.query("SELECT checked_in_at FROM attendance WHERE booking_id=%s FOR UPDATE",
+                                    (booking_id,), cursor=cur)
+            operational = self.query("SELECT booking_status FROM bookings WHERE booking_id=%s FOR UPDATE",
+                                     (booking_id,), cursor=cur)
             if action == "check-in":
-                if row["booking_status"] != "CONFIRMED":
-                    raise ValidationError("Cancelled bookings cannot be checked in.")
-                self.query("INSERT IGNORE INTO attendance (booking_id, checked_in_at) VALUES (%s, %s)",
-                           (booking_id, datetime.now()), write=True)
-            elif action == "cancel":
-                if row["checked_in_at"]:
-                    raise ValidationError("A checked-in booking cannot be cancelled.")
-                self.query("UPDATE booking_analytics SET booking_status='CANCELLED' WHERE booking_id=%s", (booking_id,), write=True)
+                if rows[0]["booking_status"] != "CONFIRMED" or (operational and operational[0]["booking_status"] != "CONFIRMED"):
+                    raise ValidationError("Only confirmed bookings can be checked in.")
+                self.query("INSERT IGNORE INTO attendance (booking_id, checked_in_at) VALUES (%s,%s)",
+                           (booking_id, datetime.now()), write=True, cursor=cur)
             else:
-                raise ValidationError("Unknown booking action.")
-            return self.get_booking(booking_id)
+                if attendance:
+                    raise ValidationError("A checked-in booking cannot be cancelled.")
+                self.query("UPDATE bookings SET booking_status='CANCELLED' WHERE booking_id=%s",
+                           (booking_id,), write=True, cursor=cur)
+                self.query("DELETE FROM booking_seats WHERE booking_id=%s", (booking_id,), write=True, cursor=cur)
+                self.query("UPDATE booking_analytics SET booking_status='CANCELLED' WHERE booking_id=%s",
+                           (booking_id,), write=True, cursor=cur)
+        return self.get_booking(booking_id)
 
     def export(self, params):
         where, values = self.filters(params)
         rows = self.query(f"""SELECT b.*, a.checked_in_at FROM booking_analytics b
             LEFT JOIN attendance a ON a.booking_id=b.booking_id WHERE {where}
             ORDER BY b.booking_time DESC""", values)
+        self.attach_seating(rows)
         output = io.StringIO(newline="")
-        fields = ["booking_id", "movie_name", "city", "theater", "tickets", "ticket_price_vnd", "concession_amount_vnd", "discount_amount_vnd", "total_amount_vnd", "booking_status", "booking_time", "checked_in_at"]
+        fields = ["booking_id", "movie_name", "city", "theater", "showtime_id", "show_date", "start_time", "auditorium", "seat_labels", "tickets", "ticket_price_vnd", "ticket_subtotal_vnd", "concession_amount_vnd", "discount_amount_vnd", "total_amount_vnd", "booking_status", "booking_time", "checked_in_at"]
         writer = csv.DictWriter(output, fieldnames=fields)
         writer.writeheader()
         for row in rows:
+            row["seat_labels"] = ", ".join(f"{s['row_label']}{s['seat_number']}" for s in row["seats"])
+            row["ticket_subtotal_vnd"] = row.get("ticket_subtotal", row["tickets"] * row["ticket_price"])
             for name in ("ticket_price", "concession_amount", "discount_amount", "total_amount"):
                 row[name + "_vnd"] = int(row[name])
             # Spreadsheet programs interpret cells starting with these characters as formulas.
@@ -252,6 +390,13 @@ class Handler(BaseHTTPRequestHandler):
             if path.path == "/api/export":
                 return self.reply(200, self.server.store.export(parse_qs(path.query)), "text/csv; charset=utf-8",
                                   {"Content-Disposition": 'attachment; filename="cinema-bookings.csv"'})
+            parts = path.path.strip("/").split("/")
+            if len(parts) == 4 and parts[:2] == ["api", "showtimes"] and parts[3] == "seats":
+                try:
+                    showtime_id = int(parts[2])
+                except ValueError:
+                    raise ValidationError("Choose a valid showtime.")
+                return self.reply(200, self.server.store.seating(showtime_id))
             if path.path.startswith("/api/bookings/"):
                 return self.reply(200, self.server.store.get_booking(path.path.split("/")[-1]))
             assets = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
@@ -261,6 +406,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(404, {"error": "Not found"})
             filename, content_type = assets[path.path]
             self.reply(200, (ROOT / "static" / filename).read_bytes(), content_type + "; charset=utf-8")
+        except ConflictError as exc:
+            self.reply(409, {"error": str(exc)})
         except ValidationError as exc:
             self.reply(400, {"error": str(exc)})
         except Exception:
@@ -289,6 +436,8 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts) == 4 and parts[:2] == ["api", "bookings"]:
                 return self.reply(200, self.server.store.mutate_booking(parts[2], parts[3]))
             self.reply(404, {"error": "Not found"})
+        except ConflictError as exc:
+            self.reply(409, {"error": str(exc)})
         except (ValidationError, ValueError, TypeError) as exc:
             self.reply(400, {"error": str(exc)})
         except Exception:

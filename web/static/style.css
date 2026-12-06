@@ -1657,3 +1657,54 @@ td,
     break-inside: avoid;
   }
 }
+
+/* Showtime and seat booking. */
+.seat-booking-dialog { width: 960px; max-width: calc(100vw - 64px); }
+#booking-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
+.seat-booking-dialog form label { margin-bottom: 16px; }
+.booking-seats-layout { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(270px, 1fr); gap: 24px; }
+.seat-picker { min-width: 0; border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
+.seat-heading, .seat-order h3 { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.seat-legend { display: flex; flex-wrap: wrap; gap: 10px 14px; margin: 15px 0 26px; font-size: 12px; color: #6e7381; }
+.seat-legend > span { display: flex; align-items: center; gap: 5px; }
+.seat-key { display: inline-block; width: 13px; height: 13px; border: 1px solid #a9a0d3; border-radius: 3px; background: #f6f3ff; }
+.seat-key.vip { border-color: #c4a560; background: #fff7e7; }
+.seat-key.couple { border-color: #69a795; background: #edf8f4; }
+.seat-key.selected { border-color: var(--purple); background: var(--purple); }
+.seat-key.booked { border-color: #c5c7d0; background: #e4e5eb; }
+.seat-key.held { border-color: #d6ae63; background: #f9e5b8; }
+.cinema-screen { width: 80%; margin: 0 auto 26px; text-align: center; padding-top: 10px; border-top: 4px solid #c6b9eb; border-radius: 50% 50% 0 0; font-size: 11px; letter-spacing: 3px; color: #82768f; }
+.seat-map { overflow-x: auto; padding: 4px 0; min-height: 148px; }
+.seat-row { display: flex; align-items: center; justify-content: center; min-width: max-content; gap: 12px; margin: 10px 0; }
+.seat-row-buttons { display: flex; gap: 8px; }
+.seat-row-label { color: #787d8b; font-size: 13px; width: 18px; text-align: center; }
+.seat { width: 47px; height: 41px; border: 1px solid #b8aed7; border-radius: 7px 7px 4px 4px; background: #f6f3ff; color: #655785; font-size: 14px; font-weight: 550; }
+.seat:hover:not(:disabled) { background: #e8e1fb; border-color: var(--purple); }
+.seat.vip { border-color: #c7aa68; background: #fff7e7; color: #866a32; }
+.seat.couple { border-color: #74aa9c; background: #edf8f4; color: #397d67; }
+.seat.selected { background: var(--purple); border-color: var(--purple); color: white; box-shadow: 0 2px 4px #7463df25; }
+.seat.selected:hover:not(:disabled) { background: #6250c4; }
+.seat:disabled { cursor: not-allowed; opacity: 1; }
+.seat.booked, .seat.unavailable { background: repeating-linear-gradient(135deg, #e8e9ef, #e8e9ef 4px, #f0f0f4 4px, #f0f0f4 8px); border-color: #d0d2dc; color: #7c818d; }
+.seat.held { background: #f9e5b8; border-color: #d6ae63; color: #8c6e35; }
+.seat-empty, .seat-loading { text-align: center; padding: 28px 12px; color: #737988; font-size: 14px; line-height: 1.7; }
+.seat-loading { display: flex; gap: 10px; justify-content: center; align-items: center; }
+.seat-message { font-size: 13px; color: #9b7140; line-height: 1.6; margin-top: 12px; }
+.seat-message:empty { display: none; }
+.seat-picker .form-note { margin: 18px 0 0; color: #737987; }
+.seat-order { background: #f8f7fc; border: 1px solid #ece9f3; border-radius: 12px; padding: 19px; }
+.seat-order h3 > span { color: #847395; font-size: 13px; font-weight: 400; }
+.selected-seats { max-height: 190px; overflow-y: auto; margin-top: 12px; }
+.selected-seats > p { font-size: 13px; color: #777784; padding: 10px 0 18px; line-height: 1.7; }
+.seat-summary-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid #e9e5f1; font-size: 13px; color: #665a7e; }
+.seat-summary-item strong { font-size: 14px; font-weight: 550; margin-right: 8px; }
+.seat-summary-item small { font-size: 12px; color: #7d7688; }
+.ticket-subtotal { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 18px 0; color: #756982; font-size: 13px; }
+.seat-order .booking-total { padding: 14px 12px; }
+.seat-order .booking-total strong { font-size: 22px; }
+.ticket-screening { margin-top: 18px; color: #73687f; font-size: 14px; line-height: 1.9; }
+.ticket-seats { margin-top: 22px; }
+.ticket-seats h3 { font-size: 14px; margin: 0 0 8px; }
+.ticket-seats > p { font-size: 13px; color: #7c718b; line-height: 1.7; }
+.movie-card button:disabled { cursor: default; }
+.table-subtitle { max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
