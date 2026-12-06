@@ -318,7 +318,7 @@ try:
             "revenue_category": revenue_category,
         }
 
-        # --- Seat assignment fields (Requirements 1.1–1.5) ---
+        # --- Seat assignment fields ---
         booking_date_str = booking_time.strftime("%Y-%m-%d")
         showtime_id = _derive_showtime_id(
             movie["movie_id"], booking_date_str, booking_hour
@@ -327,7 +327,7 @@ try:
         event["showtime_id"] = showtime_id
         event["seat_ids"] = seat_ids
 
-        # --- Conflict injection (Requirements 2.1–2.5) ---
+        # --- Conflict injection ---
         is_conflict = False
         conflict_override = _maybe_inject_conflict(
             recent_events, showtime_id, SEAT_POOL_SIZE, CONFLICT_INJECTION_RATE
@@ -335,7 +335,7 @@ try:
         if conflict_override is not None:
             is_conflict = True
             event.update(conflict_override)
-            # tickets count must reflect the override (Requirement 2.3)
+            # tickets count must reflect the override 
             event["tickets"] = conflict_override["tickets"]
             print(
                 f"[CONFLICT] booking_id={event['booking_id']} | "
@@ -343,7 +343,7 @@ try:
                 f"overlapping_seat_ids={conflict_override['seat_ids']}"
             )
 
-        # Update cache only on non-conflict emissions (Requirement 2.4)
+        # Update cache only on non-conflict emissions 
         if not is_conflict:
             recent_events[showtime_id] = event
 

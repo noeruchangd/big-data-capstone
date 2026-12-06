@@ -203,7 +203,7 @@ def route_dead_letters(
     Serialises all columns (original fields + conflict_reason) to a JSON string and
     writes them via the Spark kafka sink.  Failures are logged at WARNING level and
     swallowed so the clean path continues uninterrupted.  An empty DataFrame is a
-    no-op (Requirement 5.5).
+    no-op.
     """
     if losers_df.rdd.isEmpty():
         return
@@ -250,7 +250,7 @@ def log_conflict_stats(
         by_showtime: List of (showtime_id, conflict_count) tuples sorted descending by count.
         threshold:   Conflict-rate threshold above which a WARNING is emitted (default 0.30).
     """
-    # Requirement 6.1 — always log a summary line
+    # always log a summary line
     logger.info(
         "Batch %s stats: total=%d  clean=%d  conflicts=%d",
         batch_id,
@@ -259,7 +259,7 @@ def log_conflict_stats(
         conflicts,
     )
 
-    # Requirement 6.2 — high-rate warning (guard against zero-total to avoid ZeroDivisionError)
+    # high-rate warning (guard against zero-total to avoid ZeroDivisionError)
     if total > 0 and conflicts / total > threshold:
         conflict_rate = conflicts / total
         logger.warning(
@@ -290,7 +290,7 @@ def build_batch_processor(
 ):
     """Call branches for long-term storing, dashboard data preparation and analytics."""
     def process_batch(batch_df: DataFrame, batch_id: int) -> None:
-        # --- Conflict detection and routing (Requirements 3.6, 4.1-4.5, 5.3) ---
+        # --- Conflict detection and routing ---
 
         # Step 1: label every row as winner (conflict_reason=null) or loser (SEAT_CONFLICT)
         labelled_df = detect_conflicts(batch_df)
@@ -299,7 +299,7 @@ def build_batch_processor(
         clean_df = labelled_df.filter(col("conflict_reason").isNull())
         losers_df = labelled_df.filter(col("conflict_reason") == "SEAT_CONFLICT")
 
-        # Step 3: route losers to dead-letter Kafka topic (Requirement 5.3)
+        # Step 3: route losers to dead-letter Kafka topic 
         route_dead_letters(
             losers_df,
             env_cfg["CONFLICT_TOPIC"],
@@ -307,7 +307,7 @@ def build_batch_processor(
             batch_id=batch_id,
         )
 
-        # Step 4: collect stats for observability logging (Requirements 6.1-6.3)
+        # Step 4: collect stats for observability logging 
         total = labelled_df.count()
         conflicts = losers_df.count()
         clean = total - conflicts
@@ -330,7 +330,6 @@ def build_batch_processor(
         log_conflict_stats(batch_id, total, clean, conflicts, by_showtime)
 
         # Step 6: drop conflict-layer columns so branches see the pre-feature schema
-        # (Requirements 4.4, 4.5, 8.1-8.3)
         final_df = clean_df.drop("conflict_reason", "showtime_id", "seat_ids")
 
         # Branch 1
