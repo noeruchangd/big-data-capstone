@@ -141,11 +141,8 @@ def _enrich_page1_base(
         )
     )
 
-    bookings_df = _read_mysql_ref(spark, config, "bookings").select(
-        "booking_id", "showtime_id"
-    )
     showtimes_df = _read_mysql_ref(spark, config, "showtimes").select(
-        "showtime_id", "auditorium_id", "show_date", "start_time"
+        "showtime_id", "movie_id", "auditorium_id", "show_date", "start_time"
     )
     booking_seats_df = _read_mysql_ref(spark, config, "booking_seats").select(
         "booking_id", "showtime_id", "seat_id"
@@ -464,4 +461,6 @@ def build_page1_datasets(
             "forecast_df": forecast_df,
         }
     finally:
+        print("Page 1 executed successfully.")
+
         enriched_df.unpersist()

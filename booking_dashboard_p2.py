@@ -342,6 +342,9 @@ def build_page2_datasets(
     """
     _ = (batch_id, page1_context)
     concessions_df = _build_concessions_df(spark, df, config)
+
+    print("Page 2 executed successfully.")
+
     return {
         "concessions_df": concessions_df,
     }

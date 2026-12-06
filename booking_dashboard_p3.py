@@ -435,4 +435,5 @@ def build_page3_datasets(
         }
 
     finally:
+        print("Page 3 executed successfully.")
         cached_df.unpersist()

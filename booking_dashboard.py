@@ -50,8 +50,8 @@ class DashboardConfig:
 
     # Feature toggles per page module
     enable_page1: bool = True
-    enable_page2: bool = False
-    enable_page3: bool = False
+    enable_page2: bool = True
+    enable_page3: bool = True
 
     # Internal monotonic throttle & micro-batch accumulation state
     _last_mysql_write_monotonic: float = field(default=0.0, repr=False, compare=False)
