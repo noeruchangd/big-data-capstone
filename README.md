@@ -10,4 +10,4 @@ for MySQL setup and local launch instructions.
 * Ingest: Apache Kafka
 * Processing: Apache Spark
 * Storage: MySQL via Hadoop
-* Deployment: Kubernetes
+* Deployment: Docker/Kubernetes
