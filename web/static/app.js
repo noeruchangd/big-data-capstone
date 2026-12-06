@@ -56,6 +56,15 @@ let busy = false;
 let pendingCancel = null;
 let toastTimer;
 let searchTimer;
+let seatPlan = null;
+let selectedSeats = new Set();
+let seatRequest = 0;
+const seatLabel = seat => `${seat.row_label}${seat.seat_number}`;
+const seatType = seat => ({STANDARD:"Standard", VIP:"VIP", COUPLE:"Couple"}[seat.seat_type] || "Seat");
+function screeningLabel(show) {
+  const day = new Date(String(show.show_date).slice(0,10) + "T12:00:00");
+  return `${day.toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric"})} · ${String(show.start_time).slice(0,5)} · ${show.auditorium} · ${show.screen_format}`;
+}
 
 function hydrateIcons(root = document) {
   root.querySelectorAll("[data-icon]").forEach(el => { el.innerHTML = icon(el.dataset.icon); });
@@ -76,7 +85,11 @@ async function api(path, body) {
   try {
     const response = await fetch(path, {signal: controller.signal, ...(body !== undefined ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)} : {})});
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "The request could not be completed.");
+    if (!response.ok) {
+      const error = new Error(result.error || "The request could not be completed.");
+      error.status = response.status;
+      throw error;
+    }
     return result;
   } catch (error) {
     if (error.name === "AbortError") throw new Error("The connection timed out. Please try again.");
@@ -195,7 +208,7 @@ function statusBadge(row, attendance = false) {
 
 function tableHTML(rows, isAttendance = false, compact = false) {
   if (!rows.length) return empty(search ? "No matching bookings" : "No bookings in this view", search ? "Try another movie, booking ID, cinema, or city." : "Choose a different date range or create a new booking.", "ticket");
-  return `<div class="table-scroll"><table><thead><tr><th scope="col">Booking ID</th><th scope="col">Movie</th><th scope="col">Cinema / City</th><th scope="col">Tickets</th><th scope="col">${isAttendance ? "Check-in" : "Amount"}</th><th scope="col">Status</th>${compact ? "" : '<th scope="col">Actions</th>'}</tr></thead><tbody>${rows.map(row => `<tr><td><button class="booking-link" data-detail="${esc(row.booking_id)}">${esc(row.booking_id)}</button><span class="table-subtitle">${esc(dateTime(row.booking_time))}</span></td><td><span class="table-title" title="${esc(row.movie_name)}">${esc(row.movie_name)}</span><span class="table-subtitle">${esc(row.movie_id)}</span></td><td><span class="table-title">${esc(row.theater)}</span><span class="table-subtitle">${esc(row.city)}</span></td><td>${num(row.tickets)}</td><td>${isAttendance ? (row.checked_in_at ? esc(dateTime(row.checked_in_at)) : "—") : money(row.total_amount)}</td><td>${statusBadge(row, isAttendance)}</td>${compact ? "" : `<td><div class="actions">${row.booking_status === "CONFIRMED" && !row.checked_in_at ? `<button class="button soft" data-checkin="${esc(row.booking_id)}">Check in</button>` : ""}<button class="icon-button" data-detail="${esc(row.booking_id)}" aria-label="View booking ${esc(row.booking_id)}">${icon("eye")}</button>${row.booking_status === "CONFIRMED" && !row.checked_in_at ? `<button class="icon-button" data-cancel="${esc(row.booking_id)}" aria-label="Cancel booking ${esc(row.booking_id)}">${icon("close")}</button>` : ""}</div></td>`}</tr>`).join("")}</tbody></table></div>`;
+  return `<div class="table-scroll"><table><thead><tr><th scope="col">Booking ID</th><th scope="col">Movie</th><th scope="col">Cinema / City</th><th scope="col">Tickets</th><th scope="col">${isAttendance ? "Check-in" : "Amount"}</th><th scope="col">Status</th>${compact ? "" : '<th scope="col">Actions</th>'}</tr></thead><tbody>${rows.map(row => `<tr><td><button class="booking-link" data-detail="${esc(row.booking_id)}">${esc(row.booking_id)}</button><span class="table-subtitle">${esc(dateTime(row.booking_time))}</span></td><td><span class="table-title" title="${esc(row.movie_name)}">${esc(row.movie_name)}</span><span class="table-subtitle">${row.seats?.length ? esc(row.seats.map(seatLabel).join(", ")) : esc(row.movie_id)}</span></td><td><span class="table-title">${esc(row.theater)}</span><span class="table-subtitle">${esc(row.city)}</span></td><td>${num(row.tickets)}</td><td>${isAttendance ? (row.checked_in_at ? esc(dateTime(row.checked_in_at)) : "—") : money(row.total_amount)}</td><td>${statusBadge(row, isAttendance)}</td>${compact ? "" : `<td><div class="actions">${row.booking_status === "CONFIRMED" && !row.checked_in_at ? `<button class="button soft" data-checkin="${esc(row.booking_id)}">Check in</button>` : ""}<button class="icon-button" data-detail="${esc(row.booking_id)}" aria-label="View booking ${esc(row.booking_id)}">${icon("eye")}</button>${row.booking_status === "CONFIRMED" && !row.checked_in_at ? `<button class="icon-button" data-cancel="${esc(row.booking_id)}" aria-label="Cancel booking ${esc(row.booking_id)}">${icon("close")}</button>` : ""}</div></td>`}</tr>`).join("")}</tbody></table></div>`;
 }
 
 function filteredRows() {
@@ -269,39 +282,126 @@ function navigate() {
 
 function openBooking(movieId) {
   if (!data) return toast("Wait for the workspace to connect.", true);
-  const availableMovies = data.movies.filter(m=>m.status==="NOW_SHOWING");
-  if (!availableMovies.length) return toast("There are no movies currently showing.", true);
-  if (!data.locations.length || !data.ticket_prices.length) return toast("Add active cinemas and selling showtimes to the database first.", true);
-  const form = $("#booking-form");
-  form.reset();
+  const availableMovies = data.movies.filter(m=>m.status==="NOW_SHOWING" && data.showtimes.some(s=>s.movie_id===m.movie_id));
+  if (!availableMovies.length) return toast("Add selling showtimes for a movie to start booking seats.", true);
+  if (movieId && !availableMovies.some(m=>m.movie_id===movieId)) return toast("No bookable showtimes are listed for this movie.", true);
+  if (!data.customers.length) return toast("Add a guest account in the backend before booking.", true);
+  $("#booking-form").reset();
+  $("#booking-fields").disabled = false;
   $("#booking-error").hidden = true;
-  const cities = [...new Set(data.locations.map(r=>r.city))];
-  $("#booking-city").innerHTML = cities.map(c=>`<option>${esc(c)}</option>`).join("");
-  if (cities.includes($("#city").value)) $("#booking-city").value=$("#city").value;
-  updateTheaters();
   $("#booking-movie").innerHTML = availableMovies.map(m=>`<option value="${esc(m.movie_id)}">${esc(m.title)}</option>`).join("");
-  $("#booking-price").innerHTML=data.ticket_prices.map(p=>`<option value="${p}">${money(p)}</option>`).join("");
-  if (movieId) $("#booking-movie").value=movieId;
-  updateTotal();
+  $("#booking-customer").innerHTML = '<option value="">Choose a guest</option>' + data.customers.map(c=>`<option value="${c.user_id}">${esc(c.full_name)} · ${esc(c.membership_tier)}</option>`).join("");
+  if (availableMovies.some(m=>m.movie_id===movieId)) $("#booking-movie").value=movieId;
   $("#booking-dialog").showModal();
+  updateBookingCities($("#city").value);
+}
+
+function updateBookingCities(preferredCity) {
+  const cities = [...new Set(data.showtimes.filter(s=>s.movie_id===$("#booking-movie").value).map(s=>s.city))];
+  $("#booking-city").innerHTML = cities.map(c=>`<option>${esc(c)}</option>`).join("");
+  if (cities.includes(preferredCity)) $("#booking-city").value=preferredCity;
+  updateTheaters();
 }
 
 function updateTheaters() {
-  $("#booking-theater").innerHTML = data.locations.filter(r=>r.city===$("#booking-city").value)
-    .map(r=>`<option>${esc(r.theater)}</option>`).join("");
+  const previous = $("#booking-theater").value;
+  const theaters = [...new Set(data.showtimes.filter(s=>s.movie_id===$("#booking-movie").value && s.city===$("#booking-city").value).map(s=>s.theater))];
+  $("#booking-theater").innerHTML = theaters.map(t=>`<option>${esc(t)}</option>`).join("");
+  if (theaters.includes(previous)) $("#booking-theater").value=previous;
+  updateBookingShowtimes();
 }
 
-function updateTotal() {
-  const form = $("#booking-form");
-  const gross = Number(form.elements.tickets.value) * Number(form.elements.ticket_price.value) + Number(form.elements.concession_amount.value);
-  const discount = Number(form.elements.discount_amount.value);
-  form.elements.discount_amount.max = String(gross);
-  $("#booking-total").textContent = money(Math.max(0, gross - discount));
+function updateBookingShowtimes() {
+  const shows = data.showtimes.filter(s=>s.movie_id===$("#booking-movie").value && s.city===$("#booking-city").value && s.theater===$("#booking-theater").value);
+  $("#booking-showtime").innerHTML = shows.map(s=>`<option value="${s.showtime_id}" ${s.status==="SOLD_OUT"?"disabled":""}>${esc(screeningLabel(s))}${s.status==="SOLD_OUT"?" · Sold out":""}</option>`).join("");
+  const first = shows.find(s=>s.status!=="SOLD_OUT");
+  $("#booking-showtime").value = first ? String(first.showtime_id) : "";
+  $("#booking-error").hidden = true;
+  loadSeatMap();
+}
+
+async function loadSeatMap(preserve=false) {
+  const request = ++seatRequest, id = $("#booking-showtime").value;
+  const previous = preserve ? new Set(selectedSeats) : new Set();
+  seatPlan = null; selectedSeats.clear();
+  renderSeatSummary();
+  if (!id) {
+    $("#seat-map").innerHTML = '<p class="seat-empty">No available showtimes for this selection.</p>';
+    $("#seat-map").setAttribute("aria-busy","false");
+    $("#seat-message").textContent="Choose another cinema or movie.";
+    return;
+  }
+  $("#seat-map").setAttribute("aria-busy","true");
+  $("#seat-map").innerHTML='<div class="seat-loading"><span class="spinner"></span>Loading seats…</div>';
+  $("#seat-message").textContent="";
+  $("#refresh-seats").disabled=true;
+  try {
+    const result = await api(`/api/showtimes/${encodeURIComponent(id)}/seats`);
+    if(request!==seatRequest || !$("#booking-dialog").open)return;
+    seatPlan=result;
+    const selling=["SELLING","SCHEDULED"].includes(result.showtime.status) && result.showtime.movie_status==="NOW_SHOWING" && result.showtime.theater_active;
+    selectedSeats=new Set(result.seats.filter(s=>selling && previous.has(s.seat_id) && s.availability==="AVAILABLE").map(s=>s.seat_id));
+    $("#seat-message").textContent=selectedSeats.size!==previous.size ? "Availability changed. Seats no longer available were removed." : "";
+    renderSeatMap();
+  } catch(error) {
+    if(request!==seatRequest || !$("#booking-dialog").open)return;
+    $("#seat-map").innerHTML='<p class="seat-empty">Could not load seats. Use refresh to try again.</p>';
+    $("#seat-message").textContent=error.message;
+  } finally {
+    if(request===seatRequest){
+      $("#seat-map").setAttribute("aria-busy","false");
+      $("#refresh-seats").disabled=false;
+      renderSeatSummary();
+    }
+  }
+}
+
+function renderSeatMap() {
+  const rows=new Map();
+  const selling = ["SELLING","SCHEDULED"].includes(seatPlan.showtime.status) && seatPlan.showtime.movie_status==="NOW_SHOWING" && seatPlan.showtime.theater_active;
+  for(const seat of seatPlan.seats){
+    if(!rows.has(seat.row_label))rows.set(seat.row_label,[]);
+    rows.get(seat.row_label).push(seat);
+  }
+  $("#seat-map").innerHTML = rows.size ? [...rows].map(([label,seats])=>`<div class="seat-row"><span class="seat-row-label">${esc(label)}</span><div class="seat-row-buttons">${seats.map(seat=>{
+    const selected=selectedSeats.has(seat.seat_id), available=seat.availability==="AVAILABLE" && selling;
+    const status=available ? (selected?"Selected":"Available") : (!selling?"Unavailable":seat.availability.toLowerCase());
+    return `<button type="button" class="seat ${esc(seat.seat_type.toLowerCase())} ${!selling?"unavailable":available?"":esc(seat.availability.toLowerCase())} ${selected?"selected":""}" data-seat="${seat.seat_id}" aria-pressed="${selected}" aria-label="${esc(seatLabel(seat))}, ${seatType(seat)}, ${money(seat.price)}, ${esc(status)}" title="${seatType(seat)} · ${money(seat.price)} · ${esc(status)}" ${available?"":"disabled"}>${esc(seatLabel(seat))}</button>`;
+  }).join("")}</div><span class="seat-row-label" aria-hidden="true">${esc(label)}</span></div>`).join("") : '<p class="seat-empty">This auditorium has no configured seats.</p>';
+  if(!selling)$("#seat-message").textContent="This showtime is no longer accepting bookings.";
+  else if(!seatPlan.seats.some(s=>s.availability==="AVAILABLE"))$("#seat-message").textContent="No available seats remain. Try another showtime.";
+}
+
+function renderSeatSummary() {
+  const seats = seatPlan ? seatPlan.seats.filter(s=>selectedSeats.has(s.seat_id)) : [];
+  $("#seat-count").textContent=`${seats.length} / 8`;
+  $("#selected-seats").innerHTML=seats.length ? seats.map(s=>`<div class="seat-summary-item"><span><strong>${esc(seatLabel(s))}</strong><small>${seatType(s)}</small></span><span>${money(s.price)}</span></div>`).join("") : '<p>Select seats from the plan.</p>';
+  const subtotal=seats.reduce((sum,s)=>sum+Number(s.price),0);
+  const form=$("#booking-form"), gross=subtotal+Number(form.elements.concession_amount.value);
+  form.elements.discount_amount.max=String(gross);
+  $("#seat-subtotal").textContent=money(subtotal);
+  $("#booking-total").textContent=money(Math.max(0,gross-Number(form.elements.discount_amount.value)));
+  $("#booking-submit").disabled=busy || !seats.length;
+}
+
+function toggleSeat(id) {
+  if(!seatPlan || busy)return;
+  const seat=seatPlan.seats.find(s=>s.seat_id===id);
+  if(!seat || seat.availability!=="AVAILABLE")return;
+  if(selectedSeats.has(id))selectedSeats.delete(id);
+  else {
+    if(selectedSeats.size===8){$("#seat-message").textContent="You can book up to 8 seats at a time.";return;}
+    selectedSeats.add(id);
+  }
+  $("#seat-message").textContent="";
+  $("#booking-error").hidden=true;
+  renderSeatMap();renderSeatSummary();
+  $(`[data-seat="${id}"]`)?.focus({preventScroll:true});
 }
 
 function showDetail(row, justCreated=false) {
   const el = $("#detail-dialog");
-  el.innerHTML = `<div class="dialog-header"><div><div class="eyebrow">${justCreated ? "YOU’RE ALL BOOKED" : "YOUR CINEMA TICKET"}</div><h2 id="detail-title">${justCreated ? "Let the story begin." : "Booking details"}</h2></div><button class="icon-button" data-close aria-label="Close booking details">${icon("close")}</button></div><div class="ticket-detail"><span class="ticket-code">${esc(row.booking_id)}</span><h3>${esc(row.movie_name)}</h3>${statusBadge(row,true)}<dl><div><dt>Cinema</dt><dd>${esc(row.theater)}</dd></div><div><dt>City</dt><dd>${esc(row.city)}</dd></div><div><dt>Tickets</dt><dd>${num(row.tickets)} ${Number(row.tickets)===1?"guest":"guests"}</dd></div><div><dt>Price per ticket</dt><dd>${money(row.ticket_price)}</dd></div><div><dt>Concessions</dt><dd>${money(row.concession_amount)}</dd></div><div><dt>Discount</dt><dd>${money(row.discount_amount)}</dd></div><div><dt>Booked at</dt><dd>${esc(dateTime(row.booking_time))}</dd></div><div><dt>Check-in time</dt><dd>${row.checked_in_at ? esc(dateTime(row.checked_in_at)) : "Not checked in"}</dd></div></dl><div class="booking-total"><span>Total amount</span><strong>${money(row.total_amount)}</strong></div><p class="ticket-checkin">Check-in admits all ${num(row.tickets)} ${Number(row.tickets)===1?"guest":"guests"}. No screening time or seat allocation is assigned.</p></div><div class="dialog-footer"><button class="button secondary" data-print>${icon("print")}Print ticket</button>${row.booking_status==="CONFIRMED" && !row.checked_in_at ? `<button class="button primary" data-checkin="${esc(row.booking_id)}">${icon("check")}Check in</button>` : '<button class="button primary" data-close>Done</button>'}</div>`;
+  el.innerHTML = `<div class="dialog-header"><div><div class="eyebrow">${justCreated ? "YOU’RE ALL BOOKED" : "YOUR CINEMA TICKET"}</div><h2 id="detail-title">${justCreated ? "Let the story begin." : "Booking details"}</h2></div><button class="icon-button" data-close aria-label="Close booking details">${icon("close")}</button></div><div class="ticket-detail"><span class="ticket-code">${esc(row.booking_id)}</span><h3>${esc(row.movie_name)}</h3>${statusBadge(row,true)}${row.showtime_id ? `<p class="ticket-screening">${esc(row.customer_name)}<br>${esc(screeningLabel(row))}</p>` : ""}<dl><div><dt>Cinema</dt><dd>${esc(row.theater)}</dd></div><div><dt>City</dt><dd>${esc(row.city)}</dd></div><div><dt>Tickets</dt><dd>${num(row.tickets)} ${Number(row.tickets)===1?"guest":"guests"}</dd></div><div><dt>Ticket subtotal</dt><dd>${money(row.ticket_subtotal ?? row.tickets*row.ticket_price)}</dd></div><div><dt>Concessions</dt><dd>${money(row.concession_amount)}</dd></div><div><dt>Discount</dt><dd>${money(row.discount_amount)}</dd></div><div><dt>Booked at</dt><dd>${esc(dateTime(row.booking_time))}</dd></div><div><dt>Check-in time</dt><dd>${row.checked_in_at ? esc(dateTime(row.checked_in_at)) : "Not checked in"}</dd></div></dl><div class="booking-total"><span>Total amount</span><strong>${money(row.total_amount)}</strong></div><div class="ticket-seats">${row.seats?.length ? `<h3>Reserved seats</h3>${row.seats.map(s=>`<div class="seat-summary-item"><span><strong>${esc(seatLabel(s))}</strong><small>${seatType(s)}</small></span><span>${money(s.price)}</span></div>`).join("")}` : `<p>${row.showtime_id && row.booking_status==="CANCELLED" ? "Seat assignments released." : "No seating recorded for this older booking."}</p>`}</div><p class="ticket-checkin">Check-in admits all ${num(row.tickets)} ${Number(row.tickets)===1?"guest":"guests"} in this booking.</p></div><div class="dialog-footer"><button class="button secondary" data-print>${icon("print")}Print ticket</button>${row.booking_status==="CONFIRMED" && !row.checked_in_at ? `<button class="button primary" data-checkin="${esc(row.booking_id)}">${icon("check")}Check in</button>` : '<button class="button primary" data-close>Done</button>'}</div>`;
   if (!el.open) el.showModal();
 }
 
@@ -328,7 +428,8 @@ function exportCSV() { window.location.assign(`/api/export?${query()}`); }
 document.addEventListener("click", event => {
   const button=event.target.closest("button");
   if(!button || button.disabled) return;
-  if(button.hasAttribute("data-close")) {button.closest("dialog").close();return;}
+  if(button.hasAttribute("data-close")) {if(busy && button.closest("#booking-dialog"))return;button.closest("dialog").close();return;}
+  if(button.hasAttribute("data-seat")) {toggleSeat(Number(button.dataset.seat));return;}
   if(button.hasAttribute("data-detail")) {viewDetail(button.dataset.detail);return;}
   if(button.hasAttribute("data-checkin")) {checkIn(button.dataset.checkin,button);return;}
   if(button.hasAttribute("data-book-movie")) {openBooking(button.dataset.bookMovie);return;}
@@ -346,7 +447,7 @@ document.addEventListener("click", event => {
 document.addEventListener("input", event => {
   if(event.target.id==="booking-search") {search=event.target.value;page=1;clearTimeout(searchTimer);searchTimer=setTimeout(updateTable,100);}
   if(event.target.id==="movie-search") {search=event.target.value;movieCards();}
-  if(event.target.closest("#booking-form")) updateTotal();
+  if(event.target.closest("#booking-form")) renderSeatSummary();
 });
 
 document.addEventListener("submit", async event => {
@@ -362,16 +463,22 @@ document.addEventListener("submit", async event => {
 
 $("#booking-form").addEventListener("submit",async event=>{
   event.preventDefault();
-  if(busy)return;
-  busy=true;$("#booking-submit").disabled=true;$("#booking-error").hidden=true;
+  if(busy || !selectedSeats.size)return;
   const form=new FormData(event.target);
+  const payload={showtime_id:Number($("#booking-showtime").value),user_id:Number($("#booking-customer").value),seat_ids:[...selectedSeats],concession_amount:Number(form.get("concession_amount")),discount_amount:Number(form.get("discount_amount"))};
+  busy=true;$("#booking-fields").disabled=true;$("#booking-submit").disabled=true;$("#booking-error").hidden=true;
   try {
-    const row=await api("/api/bookings",{movie_id:form.get("movie_id"),city:form.get("city"),theater:form.get("theater"),tickets:Number(form.get("tickets")),ticket_price:Number(form.get("ticket_price")),concession_amount:Number(form.get("concession_amount")),discount_amount:Number(form.get("discount_amount"))});
+    const row=await api("/api/bookings",payload);
     await load();
     $("#booking-dialog").close();
-    showDetail(row,true);toast("Booking confirmed and saved.");
-  }catch(error){$("#booking-error").textContent=error.message;$("#booking-error").hidden=false;}
-  finally{busy=false;$("#booking-submit").disabled=false;}
+    showDetail(row,true);toast("Seats confirmed and saved.");
+  }catch(error){
+    if(error.status===409)await loadSeatMap();
+    $("#booking-error").textContent=error.message;
+    $("#booking-error").hidden=false;
+  }finally{
+    busy=false;$("#booking-fields").disabled=false;renderSeatSummary();
+  }
 });
 
 $("#confirm-cancel").addEventListener("click",async()=>{
@@ -385,6 +492,12 @@ $("#confirm-cancel").addEventListener("click",async()=>{
 });
 $("#new-booking").addEventListener("click",()=>openBooking());
 $("#booking-city").addEventListener("change",updateTheaters);
+$("#booking-movie").addEventListener("change",()=>updateBookingCities($("#booking-city").value));
+$("#booking-theater").addEventListener("change",updateBookingShowtimes);
+$("#booking-showtime").addEventListener("change",()=>loadSeatMap());
+$("#refresh-seats").addEventListener("click",()=>loadSeatMap(true));
+$("#booking-dialog").addEventListener("close",()=>{seatRequest++;seatPlan=null;selectedSeats.clear();});
+$("#booking-dialog").addEventListener("cancel",event=>{if(busy)event.preventDefault();});
 $("#refresh").addEventListener("click",()=>load(true));
 $("#export").addEventListener("click",exportCSV);
 [$("#period"),$("#city")].forEach(el=>el.addEventListener("change",()=>{page=1;load();}));

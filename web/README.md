@@ -42,26 +42,58 @@ the application user privileges on `movie_ticket_db`; its root account initially
 uses the same password as `MYSQL_PASSWORD`. Environment changes do not reset
 passwords inside an already initialized MySQL volume.
 
+## Booking seats
+
+1. Choose **New booking** or **Book tickets** from a movie card.
+2. Select an existing guest, movie, city, cinema, and showtime. The showtime shows
+   its date, start time, auditorium, and screen format.
+3. Select 1–8 seats from the seating plan. Standard, VIP, and Couple prices come
+   from the showtime's base price and surcharges. Each configured Couple seat
+   counts as one seat/guest, matching the backend seed data.
+4. Enter any concession amount and discount, then choose **Confirm seats**.
+   The receipt includes the guest, screening details, seat labels, and prices.
+
+Booked seats, inactive seats, and seats in an unexpired active hold are disabled.
+Selecting a seat does not create a hold; seats are secured on confirmation.
+Use the seating plan's refresh button to reload availability. If another booking
+wins the selected seats before confirmation, the form reloads the plan and asks
+you to select again. Nothing is partially booked.
+
+Confirmation uses one MySQL transaction to create a `bookings` record, its
+`booking_seats` assignments, and a `booking_analytics` record. A locked showtime
+and the existing unique `(showtime_id, seat_id)` constraint prevent double booking.
+Expired holds are marked expired and their seat keys released when confirming.
+The website respects holds created by other parts of the system; it does not
+convert someone else's active hold. Selling/scheduled status in the database
+controls which showtimes accept bookings, including the project's fixed-date
+seed showtimes. The website does not change those seed schedules.
+
+Cancelling a booking updates both booking tables and releases its seat assignments
+so another guest can reserve them. Checked-in bookings cannot be cancelled.
+Check-in counts the whole booking exactly once. Confirmation is a local operations
+flow: it does not collect or refund money through a payment provider, create
+itemized concession orders, or publish a Kafka event.
+
 ## Data used by the interface
 
-- Records and reports use `booking_analytics`, plus the website's MySQL
-  `attendance` table. City/theater options come from `cities` and active `theaters`.
-- Prices are already in **VND** on this branch. No multiplier is applied;
-  the old `CINEMA_PRICE_MULTIPLIER` setting is no longer used.
-- New records accept 1–8 tickets for `NOW_SHOWING` movies. Prices are obtained from
-  scheduled/selling showtimes, including VIP and couple surcharges. Concessions
-  and discounts are whole VND amounts; total = tickets × price + concessions − discount.
-- Creating a booking preserves the original website behavior: it records a
-  confirmed `booking_analytics` row. It does not create a transactional `bookings`
-  row, reserve seats/holds, collect payment, or publish an event to Kafka.
-- The expanded transactional tables (`bookings`, `booking_seats`, `payments`, etc.)
-  and the `dash_*` summaries remain managed by the existing project. They are not
-  combined with `booking_analytics` or reset by this website.
-- The current Spark pipeline writes `dash_*` summaries; it does not upsert raw
-  events into `booking_analytics`. The website displays updates made to its source
-  tables, not every Kafka event. It refreshes every 30 seconds while visible and idle.
-- Check-in admits the whole record exactly once. Cancelled records cannot check in;
-  checked-in records cannot be cancelled.
+- The booking list, reports, and attendance continue to use `booking_analytics`.
+  New seat bookings are mirrored there atomically. Existing transactional bookings
+  without an analytics row still occupy seats, but are not listed in the analytics
+  table. Older analytics-only records have no seating details.
+- The form uses `users`, `movies`, `cities`, `theaters`, `auditoriums`, `showtimes`,
+  and `seats`, and checks `bookings`, `booking_seats`, `seat_holds`, and `seat_hold_items`.
+  Existing schema and seed files are preserved; no database reset is needed.
+- Prices are in VND. Total = sum of selected seat prices + concessions − discount.
+  The old `CINEMA_PRICE_MULTIPLIER` setting is unused. `booking_seats.seat_price` and
+  `bookings.ticket_subtotal` preserve exact prices; the single analytics unit-price
+  field stores a rounded average when seat types are mixed.
+- Receipts and CSV exports include screening details, assigned seat labels, and
+  exact ticket subtotals. Cancelling releases seat assignments, so cancelled records
+  retain their amounts and screening details but no longer have reserved seats.
+- The current Spark pipeline writes `dash_*` summaries and does not upsert raw
+  events into `booking_analytics`. Those summaries remain separate. The website
+  refreshes every 30 seconds while visible and idle.
 - Date/city filters apply to statistics and CSV exports. The table searches the
   latest 200 matching records; aggregates and CSV cover all matching records.
-  Exact booking-ID lookup can find older entries. Dates use the server's local time.
+  Exact booking-ID lookup can find older analytics entries. Dates use the server's
+  local time; hold expiry uses the database clock.
