@@ -26,6 +26,26 @@ logger = logging.getLogger(__name__)
 from booking_dashboard import DashboardConfig, extract_dashboard_metrics, init_dashboard
 from booking_storing import StoringConfig, init_storing, store_booking_batch
 
+_REQUIRED_ENV_VARS = [
+    "KAFKA_BOOTSTRAP_SERVERS",
+    "MYSQL_HOST",
+    "MYSQL_PORT",
+    "MYSQL_DATABASE",
+    "MYSQL_USER",
+    "MYSQL_PASSWORD",
+    "HDFS_URI",
+    "STREAM_CHECKPOINT_PATH",
+]
+
+
+def _validate_env():
+    missing = [k for k in _REQUIRED_ENV_VARS if not os.environ.get(k)]
+    if missing:
+        raise RuntimeError(f"Missing required environment variables: {', '.join(missing)}")
+
+
+_validate_env()
+
 
 def load_env_config() -> dict[str, str]:
     """Load and validate core environment variables for the streaming pipeline."""
@@ -47,14 +67,17 @@ def load_env_config() -> dict[str, str]:
         "MYSQL_PASSWORD": os.getenv("MYSQL_PASSWORD", ""),
         "CONFLICT_TOPIC": os.getenv("CONFLICT_TOPIC", "booking_conflicts"),
         "CONFLICT_RATE_WARN_THRESHOLD": os.getenv("CONFLICT_RATE_WARN_THRESHOLD", "0.30"),
+        "HDFS_URI": os.getenv("HDFS_URI", ""),
     }
 
     required_keys = [
+        "KAFKA_BOOTSTRAP_SERVERS",
         "MYSQL_HOST",
         "MYSQL_PORT",
         "MYSQL_DATABASE",
         "MYSQL_USER",
         "MYSQL_PASSWORD",
+        "STREAM_CHECKPOINT_PATH",
     ]
     missing = [k for k in required_keys if not config[k]]
     if missing:

@@ -51,6 +51,24 @@ def json_default(value):
     raise TypeError(type(value).__name__)
 
 
+_REQUIRED_ENV_VARS = [
+    "MYSQL_HOST",
+    "MYSQL_PORT",
+    "MYSQL_DATABASE",
+    "MYSQL_USER",
+    "MYSQL_PASSWORD",
+]
+
+
+def _validate_env():
+    missing = [k for k in _REQUIRED_ENV_VARS if not os.environ.get(k)]
+    if missing:
+        raise RuntimeError(f"Missing required environment variables: {', '.join(missing)}")
+
+
+_validate_env()
+
+
 class Store:
     def __init__(self):
         self.query("SELECT movie_id FROM movies LIMIT 1")
@@ -418,7 +436,9 @@ class Handler(BaseHTTPRequestHandler):
         # The app uses JSON and no CORS. Reject foreign origins and DNS-rebinding hosts.
         host = self.headers.get("Host", "")
         origin = self.headers.get("Origin")
-        if host.split(":")[0] not in ("localhost", "127.0.0.1", "[::1]") or (origin and origin != f"http://{host}"):
+        bind_addr = self.server.server_address[0]
+        in_cluster = bind_addr == "0.0.0.0"
+        if not in_cluster and (host.split(":")[0] not in ("localhost", "127.0.0.1", "[::1]") or (origin and origin != f"http://{host}")):
             return self.reply(403, {"error": "Use the local application to make changes."})
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -448,15 +468,16 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description="Run the local Frame cinema dashboard")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--bind", default="127.0.0.1", help="Bind address (use 0.0.0.0 in containers)")
     args = parser.parse_args()
     load_env(PROJECT / ".env")
     try:
         store = Store()
-        server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+        server = ThreadingHTTPServer((args.bind, args.port), Handler)
         server.store = store
     except Exception as exc:
         parser.exit(1, f"Cannot start Frame: {exc}\n")
-    print(f"\n  FRAME · Cinema operations\n  http://127.0.0.1:{args.port}\n  Data: MySQL\n  Press Ctrl+C to stop.\n", flush=True)
+    print(f"\n  FRAME · Cinema operations\n  http://{args.bind}:{args.port}\n  Data: MySQL\n  Press Ctrl+C to stop.\n", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -1,0 +1,122 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Spark Streaming PersistentVolumeClaim
+#
+# Provides local fallback checkpoint storage when HDFS is unavailable.
+# The Stream pod mounts this PVC at /opt/spark-checkpoints.
+# The Retain reclaim policy ensures checkpoint data survives pod deletion
+# or rescheduling.
+# ─────────────────────────────────────────────────────────────────────────────
+
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: spark-checkpoints
+  namespace: cinema
+  labels:
+    app.kubernetes.io/part-of: cinema-ticketing
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: retain-storage
+  resources:
+    requests:
+      storage: 5Gi
+
+---
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Spark Structured Streaming Deployment
+#
+# Runs booking_stream.py (PySpark structured streaming) as a single long-lived
+# pod.  The pod consumes booking_events from Kafka, writes enriched data to
+# HDFS (or the local PVC fallback), and updates MySQL dashboard tables.
+#
+# STREAM_CHECKPOINT_PATH is overridden to /opt/spark-checkpoints so the stream
+# can resume from the mounted PVC when HDFS is not configured.  If HDFS is
+# available, update the HDFS_URI and STREAM_CHECKPOINT_PATH keys in
+# 01-configmap.yaml instead and remove the override env entry below.
+#
+# All credentials are sourced from cinema-secrets — none appear inline.
+# ─────────────────────────────────────────────────────────────────────────────
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: booking-stream
+  namespace: cinema
+  labels:
+    app: booking-stream
+    app.kubernetes.io/part-of: cinema-ticketing
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: booking-stream
+  template:
+    metadata:
+      labels:
+        app: booking-stream
+    spec:
+      containers:
+        - name: booking-stream
+          image: cinema-pipeline:v1.0.0
+          command: ["python", "booking_stream.py"]
+
+          # Inject all non-sensitive config and credentials .
+          envFrom:
+            - configMapRef:
+                name: cinema-config
+            - secretRef:
+                name: cinema-secrets
+
+          # Override STREAM_CHECKPOINT_PATH to the mounted PVC path so the
+          # stream can checkpoint locally when HDFS is unavailable.
+          # This env entry shadows the ConfigMap value; remove it once HDFS
+          # is correctly configured in 01-configmap.yaml.
+          env:
+            - name: STREAM_CHECKPOINT_PATH
+              value: "/opt/spark-checkpoints"
+
+          volumeMounts:
+            - name: spark-checkpoints
+              mountPath: /opt/spark-checkpoints
+
+          # Readiness probe — confirms booking_stream.py is running before the
+          # pod is considered available.  pgrep is lightweight and requires no
+          # additional tooling beyond procps which is present in slim Python images.
+          readinessProbe:
+            exec:
+              command: ["pgrep", "-f", "booking_stream.py"]
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+
+          # Liveness probe — detects hung or deadlocked stream processes and
+          # triggers an automatic kubelet restart after five consecutive failures.
+          # Higher initialDelaySeconds and failureThreshold give PySpark enough
+          # time to complete its JVM initialisation on the first start.
+          livenessProbe:
+            exec:
+              command: ["pgrep", "-f", "booking_stream.py"]
+            initialDelaySeconds: 60
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 5
+
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+
+      volumes:
+        - name: spark-checkpoints
+          persistentVolumeClaim:
+            claimName: spark-checkpoints
+
+      # Always restart on non-zero exit so the Deployment re-launches the stream
+      # query if it terminates unexpectedly.
+      restartPolicy: Always

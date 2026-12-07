@@ -1,0 +1,172 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Kafka StatefulSet, PersistentVolumeClaim, and ClusterIP Service
+#
+# Resources in this file:
+#   1. StatefulSet   kafka           — single replica, apache/kafka:4.1.1, KRaft mode
+#   2. Service       kafka           — ClusterIP on port 9092
+#
+# KRaft mode (no ZooKeeper) combines the broker and controller roles in one
+# process.  The cluster ID is supplied via KAFKA_KRAFT_CLUSTER_ID so no
+# initContainer is needed to run kafka-storage.sh format.
+#
+# The PVC (kafka-data) is declared via volumeClaimTemplates inside the
+# StatefulSet so that Kubernetes names it deterministically:
+#   kafka-data-kafka-0
+#
+# Topics (booking_events, booking_conflicts) are created automatically on first
+# message publish via KAFKA_AUTO_CREATE_TOPICS_ENABLE=true.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# 1. Kafka StatefulSet
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kafka
+  namespace: cinema
+  labels:
+    app: kafka
+    app.kubernetes.io/part-of: cinema-ticketing
+spec:
+  serviceName: kafka
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kafka
+  template:
+    metadata:
+      labels:
+        app: kafka
+    spec:
+      containers:
+        - name: kafka
+          image: apache/kafka:4.1.1
+          ports:
+            - name: kafka
+              containerPort: 9092
+            - name: controller
+              containerPort: 9093
+          env:
+            # ── KRaft identity ──────────────────────────────────────────────
+            # Fixed base64-encoded UUID required by KRaft to format storage on
+            # first boot.  This value must remain stable across pod restarts.
+            - name: KAFKA_KRAFT_CLUSTER_ID
+              value: "MkU3OEVBNTcwNTJENDM2Qg"
+
+            # ── KRaft role and quorum ───────────────────────────────────────
+            - name: KAFKA_NODE_ID
+              value: "1"
+            - name: KAFKA_PROCESS_ROLES
+              value: "broker,controller"
+            - name: KAFKA_CONTROLLER_QUORUM_VOTERS
+              value: "1@kafka-0.kafka.cinema.svc.cluster.local:9093"
+            - name: KAFKA_CONTROLLER_LISTENER_NAMES
+              value: "CONTROLLER"
+
+            # ── Listeners ───────────────────────────────────────────────────
+            # PLAINTEXT serves in-cluster clients; CONTROLLER is used only for
+            # Raft leader election between broker/controller peers.
+            - name: KAFKA_LISTENERS
+              value: "PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093"
+            # Advertise the stable ClusterIP DNS name so producers and consumers
+            # inside the cluster can resolve the broker address.
+            - name: KAFKA_ADVERTISED_LISTENERS
+              value: "PLAINTEXT://kafka.cinema.svc.cluster.local:9092"
+            - name: KAFKA_INTER_BROKER_LISTENER_NAME
+              value: "PLAINTEXT"
+            - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
+              value: "PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT"
+
+            # ── Single-replica tuning ───────────────────────────────────────
+            # With one broker, replication factor must be 1 for internal topics.
+            - name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR
+              value: "1"
+            - name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR
+              value: "1"
+            - name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR
+              value: "1"
+
+            # ── Topic auto-creation ───────────────────────────────
+            # booking_events and booking_conflicts are created on first use.
+            - name: KAFKA_AUTO_CREATE_TOPICS_ENABLE
+              value: "true"
+
+            # ── Log directory ───────────────────────────────────────────────
+            - name: KAFKA_LOG_DIRS
+              value: "/var/lib/kafka/data"
+
+          volumeMounts:
+            - name: kafka-data
+              mountPath: /var/lib/kafka/data
+
+          # Readiness probe — TCP check verifies the broker accepts connections
+          # on 9092 before dependent pods (producer, stream) receive traffic.
+          readinessProbe:
+            tcpSocket:
+              port: 9092
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+
+          # Liveness probe — restarts the container if the broker stops responding
+          # on 9092.
+          livenessProbe:
+            tcpSocket:
+              port: 9092
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "1000m"
+              memory: "512Mi"
+
+  # volumeClaimTemplates create a PVC per replica; with one replica the PVC is
+  # named kafka-data-kafka-0 and uses the retain-storage StorageClass.
+  volumeClaimTemplates:
+    - metadata:
+        name: kafka-data
+        labels:
+          app.kubernetes.io/part-of: cinema-ticketing
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: retain-storage
+        resources:
+          requests:
+            storage: 2Gi
+
+---
+
+# 2. ClusterIP Service — exposes Kafka at kafka.cinema.svc.cluster.local:9092
+#
+# A headless service (clusterIP: None) is also needed for pod DNS
+# (kafka-0.kafka.cinema.svc.cluster.local) used by the KRaft quorum voter
+# address.  The StatefulSet's serviceName field references this same Service,
+# which serves both roles: stable headless DNS for KRaft and a ClusterIP
+# endpoint for client connections.
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+  namespace: cinema
+  labels:
+    app: kafka
+    app.kubernetes.io/part-of: cinema-ticketing
+spec:
+  selector:
+    app: kafka
+  clusterIP: None   # headless — required for StatefulSet pod DNS (kafka-0.kafka.cinema.svc.cluster.local)
+  ports:
+    - name: kafka
+      port: 9092
+      targetPort: 9092
+      protocol: TCP
+    - name: controller
+      port: 9093
+      targetPort: 9093
+      protocol: TCP

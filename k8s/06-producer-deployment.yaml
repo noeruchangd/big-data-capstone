@@ -1,0 +1,83 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Booking Producer Deployment
+#
+# Runs booking_producer.py continuously inside the cinema namespace.
+# All configuration is sourced from the cinema-config ConfigMap and the
+# cinema-secrets Secret — no values are hardcoded in this manifest.
+#
+# The readiness probe performs a TCP socket check to the Kafka broker
+# (kafka.cinema.svc.cluster.local:9092) before the pod is considered ready.
+# The liveness probe uses the same check to restart the container if Kafka
+# becomes unreachable for an extended period.
+# ─────────────────────────────────────────────────────────────────────────────
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: booking-producer
+  namespace: cinema
+  labels:
+    app: booking-producer
+    app.kubernetes.io/part-of: cinema-ticketing
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: booking-producer
+  template:
+    metadata:
+      labels:
+        app: booking-producer
+    spec:
+      containers:
+        - name: booking-producer
+          image: cinema-pipeline:v1.0.0
+          command: ["python", "booking_producer.py"]
+
+          # Inject all non-sensitive config and credentials from cluster objects.
+          # No credential values appear inline in this manifest.
+          envFrom:
+            - configMapRef:
+                name: cinema-config
+            - secretRef:
+                name: cinema-secrets
+
+          # Readiness probe — verifies the Kafka broker is reachable before the
+          # pod is added to any Service endpoints.
+          # Uses a Python one-liner so no additional tooling is required inside
+          # the container beyond the Python runtime already present.
+          readinessProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - "import socket; socket.setdefaulttimeout(5); socket.create_connection(('kafka.cinema.svc.cluster.local', 9092))"
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 6
+            failureThreshold: 3
+
+          # Liveness probe — restarts the container if it loses connectivity to
+          # Kafka for an extended period.
+          livenessProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - "import socket; socket.setdefaulttimeout(5); socket.create_connection(('kafka.cinema.svc.cluster.local', 9092))"
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 6
+            failureThreshold: 3
+
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+
+      # Restart the pod automatically on failure so the producer recovers from
+      # transient Kafka or MySQL unavailability at startup.
+      restartPolicy: Always
